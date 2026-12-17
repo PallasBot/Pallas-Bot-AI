@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
+from app.media.execution import execution_started, register_execution
 from app.media.services import callback as callback_mod
+from app.media.store import get_record_by_request_id, record_to_dict
 
 
 def test_should_retry_callback_skips_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -191,3 +193,35 @@ def test_callback_error_log_does_not_include_exception_message(monkeypatch: pyte
     assert messages
     assert "RuntimeError" in messages[0]
     assert "secret-token" not in messages[0]
+
+
+def test_media_execution_and_callback_ack_are_separate_and_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_execution("req-media-result", "media.tts", metadata={"text_chars": 8, "text": "private-prompt"})
+    asyncio.run(execution_started("req-media-result", "media.tts"))
+    send = AsyncMock(return_value={"message": "failed", "other": "secret-response"})
+    monkeypatch.setattr(callback_mod, "send_callback", send)
+    asyncio.run(
+        callback_mod.callback("req-media-result", text="private-output", audio=b"binary-data", status="success")
+    )
+
+    record = get_record_by_request_id("req-media-result")
+    assert record is not None
+    assert record.state == "succeeded"
+    assert record.callback_state == "acknowledged"
+    assert record.callback_result_code == "failed"
+    assert record.data == {"file_size": 11}
+    assert "private-prompt" not in str(record_to_dict(record))
+    assert "private-output" not in str(record_to_dict(record))
+    assert "binary-data" not in str(record_to_dict(record))
+    assert "secret-response" not in str(record_to_dict(record))
+
+
+def test_callback_read_timeout_marks_unknown_not_media_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_execution("req-media-timeout", "media.play")
+    monkeypatch.setattr(callback_mod, "send_callback", AsyncMock(side_effect=httpx.ReadTimeout("unknown")))
+    asyncio.run(callback_mod.callback("req-media-timeout", audio=b"abc"))
+
+    record = get_record_by_request_id("req-media-timeout")
+    assert record is not None
+    assert record.state == "succeeded"
+    assert record.callback_state == "unknown"

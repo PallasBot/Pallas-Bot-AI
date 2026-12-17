@@ -146,7 +146,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("image_ref_download_timeout", "IMAGE_REF_DOWNLOAD_TIMEOUT"),
     )
     media_task_ttl_sec: int = Field(
-        default=86_400,
+        default=604_800,
         ge=300,
         le=604_800,
         validation_alias=AliasChoices("media_task_ttl_sec", "MEDIA_TASK_TTL_SEC"),

@@ -17,7 +17,7 @@ from app.schemas.runtime_api import (
 
 MediaCapabilityId = Literal["media.sing", "media.tts", "media.play", "media.request", "media.draw"]
 SubmitCapabilityId = Literal["media.sing"]
-TaskState = Literal["pending", "queued", "running", "succeeded", "failed", "cancelled"]
+TaskState = Literal["pending", "queued", "running", "succeeded", "failed", "cancelled", "timeout"]
 
 
 class SingTaskPayload(BaseModel):
@@ -64,6 +64,19 @@ class MediaTaskStatus(BaseModel):
     error: RuntimeErrorBody | None = None
     data: dict[str, Any] | None = None
     stages: list[dict[str, Any]] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    callback_state: Literal["acknowledged", "rejected", "unknown"] | None = None
+    callback_finished_at: float | None = None
+    callback_result_code: Literal["ok", "failed", "ignored"] | None = None
+
+
+class MediaTaskListResponse(BaseModel):
+    total: int
+    count: int
+    offset: int
+    limit: int
+    data_source: Literal["redis", "memory"]
+    items: list[MediaTaskStatus] = Field(default_factory=list)
 
 
 class MediaTaskCapabilityRuntime(BaseModel):
@@ -77,6 +90,7 @@ class MediaTaskRuntimeStatus(BaseModel):
     queue_depth: int = 0
     active_tasks: int = 0
     total_tasks: int = 0
+    data_source: Literal["redis", "memory"] = "memory"
     state_counts: dict[str, int] = Field(default_factory=dict)
     health_state: HealthState = "unknown"
     degraded_state: DegradedState = "normal"

@@ -15,6 +15,7 @@ from app.media.store import (
     MediaCapabilityId,
     MediaTaskRecord,
     get_record_by_request_id,
+    public_metadata,
     store_task_record,
     update_task_record,
 )
@@ -22,7 +23,7 @@ from app.media.store import (
 PROGRESS_PATH = "/pallas/api/internal/media-tasks/{request_id}/progress"
 _PROGRESS_TIMEOUT_SEC = 2.0
 _PROGRESS_CIRCUIT_SEC = 30.0
-_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled"})
+_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
 _PROVIDER_BACKENDS: dict[str, tuple[str, str]] = {
     "media.sing": ("sing-worker", "sing-local"),
     "media.tts": ("tts-worker", "tts-local"),
@@ -52,19 +53,7 @@ def register_execution(
         existing = get_record_by_request_id(request_id)
         if existing is not None:
             return existing
-        provider_id, backend_id = _PROVIDER_BACKENDS.get(capability, ("worker", "local"))
-        now = time.time()
-        record = MediaTaskRecord(
-            task_id=str(ULID()),
-            request_id=request_id,
-            capability=capability,
-            state="queued",
-            provider_id=provider_id,
-            backend_id=backend_id,
-            submitted_at=now,
-            payload=dict(metadata or {}),
-            updated_at=now,
-        )
+        record = new_record(request_id, capability, metadata)
         store_task_record(record)
         return record
     except Exception as exc:  # noqa: BLE001
@@ -74,6 +63,22 @@ def register_execution(
             type(exc).__name__,
         )
         return None
+
+
+def new_record(request_id: str, capability: MediaCapabilityId, metadata: dict[str, Any] | None) -> MediaTaskRecord:
+    provider_id, backend_id = _PROVIDER_BACKENDS.get(capability, ("worker", "local"))
+    now = time.time()
+    return MediaTaskRecord(
+        task_id=str(ULID()),
+        request_id=request_id,
+        capability=capability,
+        state="queued",
+        provider_id=provider_id,
+        backend_id=backend_id,
+        submitted_at=now,
+        payload=dict(metadata or {}),
+        updated_at=now,
+    )
 
 
 def attach_celery_task(request_id: str, celery_task_id: str | None) -> None:
@@ -127,21 +132,19 @@ def record_stage(request_id: str, stage: str, status: str = "completed", detail:
         if record is None or record.state in _TERMINAL_STATES:
             return
         now = time.time()
-        stages = list(record.stages or [])
-        clean_detail = str(detail)[:200] if detail is not None else None
-        stages.append({
+        stage_event = {
             "stage": str(stage)[:64],
             "status": str(status or "completed")[:32],
             "at": now,
-            "detail": clean_detail,
-        })
-        changes: dict[str, Any] = {
-            "stages": stages,
-            "updated_at": now,
-            "state": "running",
-            "started_at": record.started_at or now,
+            "detail": str(detail)[:200] if detail is not None else None,
         }
-        update_task_record(record.task_id, **changes)
+        update_task_record(
+            record.task_id,
+            append_stage=stage_event,
+            updated_at=now,
+            state="running",
+            started_at=record.started_at or now,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug(
             "media execution stage failed{} error_type={}",
@@ -178,14 +181,6 @@ async def report_progress(
             )
         if response.status_code >= 500:
             raise httpx.HTTPStatusError("progress rejected", request=response.request, response=response)
-        if response.status_code >= 400:
-            logger.debug(
-                "media progress rejected{} status={}",
-                log_id_suffix(request_id, label="request_id"),
-                response.status_code,
-            )
-            return False
-        return True
     except Exception as exc:  # noqa: BLE001
         with _PROGRESS_LOCK:
             _PROGRESS_STATE["blocked_until"] = time.monotonic() + _PROGRESS_CIRCUIT_SEC
@@ -195,6 +190,14 @@ async def report_progress(
             type(exc).__name__,
         )
         return False
+    if response.status_code >= 400:
+        logger.debug(
+            "media progress rejected{} status={}",
+            log_id_suffix(request_id, label="request_id"),
+            response.status_code,
+        )
+        return False
+    return True
 
 
 async def execution_stage(
@@ -213,26 +216,66 @@ async def emit_execution_progress(
     status: str = "completed",
     detail: str | None = None,
 ) -> None:
+    # The broker accepted this submission. Unlike a worker stage it does not
+    # imply that execution started. Never regress a worker already running.
+    try:
+        record = get_record_by_request_id(request_id)
+        if record is not None and stage == "queued":
+            at = min(time.time(), record.started_at) if record.started_at is not None else time.time()
+            update_task_record(
+                record.task_id,
+                append_stage={"stage": stage, "status": status, "at": at, "detail": None},
+                updated_at=time.time(),
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "media queue observation failed{} error_type={}",
+            log_id_suffix(request_id, label="request_id"),
+            type(exc).__name__,
+        )
     await report_progress(request_id, stage=stage, status=status, detail=detail)
 
 
-def execution_finished(request_id: str, *, succeeded: bool) -> None:
+def execution_finished(request_id: str, *, succeeded: bool, result_metadata: dict[str, Any] | None = None) -> None:
     try:
         record = get_record_by_request_id(request_id)
         if record is None or record.state in _TERMINAL_STATES:
             return
         now = time.time()
-        changes: dict[str, Any] = {
-            "state": "succeeded" if succeeded else "failed",
-            "finished_at": now,
-            "updated_at": now,
-        }
-        if not succeeded:
-            changes["failure_class"] = "task_failed"
-        update_task_record(record.task_id, **changes)
+        update_task_record(
+            record.task_id,
+            state="succeeded" if succeeded else "failed",
+            failure_class=None if succeeded else "task_failed",
+            finished_at=now,
+            updated_at=now,
+            data=public_metadata(result_metadata) if result_metadata else None,
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug(
             "media execution finish failed{} error_type={}",
+            log_id_suffix(request_id, label="request_id"),
+            type(exc).__name__,
+        )
+
+
+def record_callback_outcome(request_id: str, *, state: str, result_code: str | None = None) -> None:
+    """A Bot acknowledgement is distinct from successful media execution or QQ delivery."""
+    try:
+        record = get_record_by_request_id(request_id)
+        if record is None:
+            return
+        update_task_record(
+            record.task_id,
+            callback_state=state,
+            callback_result_code=result_code
+            if isinstance(result_code, str) and result_code in {"ok", "failed", "ignored"}
+            else None,
+            callback_finished_at=time.time(),
+            bot_callback_notified=state == "acknowledged",
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(
+            "media callback observation failed{} error_type={}",
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )

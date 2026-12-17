@@ -110,3 +110,41 @@ def test_health_includes_tts() -> None:
     body = response.json()
     assert "tts" in body
     assert body["tts"]["capability"] == "tts.synthesize"
+
+
+def test_media_task_list_filters_and_paginates_with_auth(client: TestClient) -> None:
+    for task_id, capability, state, timestamp in (
+        ("sing-a", "media.sing", "running", 1.0),
+        ("tts-b", "media.tts", "failed", 2.0),
+        ("tts-c", "media.tts", "failed", 3.0),
+    ):
+        store_task_record(
+            MediaTaskRecord(
+                task_id=task_id,
+                request_id=task_id,
+                capability=capability,
+                state=state,
+                provider_id="worker",
+                backend_id="local",
+                submitted_at=timestamp,
+                payload={"text": "private text", "text_chars": 10},
+            )
+        )
+    response = client.get("/v1/media/tasks", params={"capability": "media.tts", "state": "failed", "limit": 1})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["total"] == 2
+    assert result["count"] == 1
+    assert result["items"][0]["task_id"] == "tts-c"
+    assert result["items"][0]["metadata"] == {"text_chars": 10}
+    assert result["data_source"] == "memory"
+    assert "private text" not in response.text
+    previous = client.get(
+        "/api/media/tasks", params={"capability": "media.tts", "state": "failed", "offset": 1, "limit": 1}
+    )
+    assert previous.json()["items"][0]["task_id"] == "tts-b"
+    selected = client.get("/v1/media/tasks", params={"submitted_after": 2.0, "submitted_before": 2.0})
+    assert selected.json()["total"] == 1
+    assert selected.json()["items"][0]["task_id"] == "tts-b"
+    assert client.get("/v1/media/tasks", params={"limit": 201}).status_code == 422
+    assert client.get("/api/media/tasks", headers={"Authorization": ""}).status_code == 401

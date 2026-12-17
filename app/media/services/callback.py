@@ -2,7 +2,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger, task_log
-from app.media.execution import execution_finished
+from app.media.execution import execution_finished, record_callback_outcome
 from app.utils.retry import async_retry
 
 CALLBACK_URL = f"http://{settings.callback_host}:{settings.callback_port}/callback"
@@ -67,7 +67,16 @@ async def callback(
 ):
     callback_url = f"{CALLBACK_URL}/{request_id}"
     if status in {"success", "failed"}:
-        execution_finished(request_id, succeeded=status == "success")
+        execution_finished(
+            request_id,
+            succeeded=status == "success",
+            result_metadata={
+                "file_size": len(audio) if audio is not None else None,
+                "song_id": song_id,
+                "chunk_index": chunk_index,
+                "key": key,
+            },
+        )
 
     data = {"status": status}
     task_log(
@@ -90,18 +99,25 @@ async def callback(
     if status == "failed":
         try:
             result = await send_callback(callback_url, data, use_file_timeout=False)
+            record_callback_outcome(
+                request_id,
+                state="acknowledged",
+                result_code=result.get("message") if isinstance(result, dict) else None,
+            )
             task_log(
                 "bot callback completed{} status=failed result={}",
                 log_id_suffix(request_id, label="request_id"),
                 result,
             )
         except httpx.HTTPStatusError as err:
+            record_callback_outcome(request_id, state="rejected")
             logger.warning(
                 "bot callback failed{} http={}",
                 log_id_suffix(request_id, label="request_id"),
                 err.response.status_code,
             )
         except Exception as exc:
+            record_callback_outcome(request_id, state="unknown")
             logger.error(
                 "bot callback error{} status=failed error_type={}",
                 log_id_suffix(request_id, label="request_id"),
@@ -134,22 +150,30 @@ async def callback(
             )
         else:
             result = await send_callback(callback_url, data, use_file_timeout=False)
-        task_log(
-            "bot callback completed{} status={} result={}",
-            log_id_suffix(request_id, label="request_id"),
-            status,
-            result,
-        )
     except httpx.HTTPStatusError as err:
+        record_callback_outcome(request_id, state="rejected")
         logger.warning(
             "bot callback failed{} http={}",
             log_id_suffix(request_id, label="request_id"),
             err.response.status_code,
         )
     except Exception as exc:
+        record_callback_outcome(request_id, state="unknown")
         logger.error(
             "bot callback error{} status={} error_type={}",
             log_id_suffix(request_id, label="request_id"),
             status,
             type(exc).__name__,
+        )
+    else:
+        record_callback_outcome(
+            request_id,
+            state="acknowledged",
+            result_code=result.get("message") if isinstance(result, dict) else None,
+        )
+        task_log(
+            "bot callback completed{} status={} result={}",
+            log_id_suffix(request_id, label="request_id"),
+            status,
+            result,
         )

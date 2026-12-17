@@ -3,8 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.core.logger import log_id_suffix, logger
+from app.media.execution import record_callback_outcome
 from app.media.services.callback import CALLBACK_URL, send_callback
-from app.media.store import update_task_record
 
 if TYPE_CHECKING:
     from app.media.store import MediaTaskRecord
@@ -20,12 +20,17 @@ async def notify_sing_media_task_failed(record: MediaTaskRecord) -> None:
         return
     callback_url = f"{CALLBACK_URL}/{request_id}"
     try:
-        await send_callback(callback_url, {"status": "failed"})
+        result = await send_callback(callback_url, {"status": "failed"})
     except Exception as exc:
+        record_callback_outcome(request_id, state="unknown")
         logger.warning(
             "sing media task callback failed{} error_type={}",
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
         return
-    update_task_record(record.task_id, bot_callback_notified=True)
+    record_callback_outcome(
+        request_id,
+        state="acknowledged",
+        result_code=result.get("message") if isinstance(result, dict) else None,
+    )

@@ -21,18 +21,21 @@ from app.media.store import (
     clear_media_task_store,
     get_record,
     get_record_by_request_id,
-    list_task_records,
+    list_task_snapshot,
+    public_metadata,
     store_task_record,
     update_task_record,
 )
 from app.schemas.media_task_api import (
     MediaCapabilityId,
     MediaTaskCapabilityRuntime,
+    MediaTaskListResponse,
     MediaTaskRuntimeStatus,
     MediaTaskStatus,
     MediaTaskSubmitRequest,
     MediaTaskSubmitResponse,
     SingTaskPayload,
+    TaskState,
     parse_media_task_payload,
 )
 from app.schemas.runtime_api import RuntimeErrorBody
@@ -45,7 +48,7 @@ def clear_media_task_runtime() -> None:
 
 
 def media_task_runtime_status() -> MediaTaskRuntimeStatus:
-    records = list_task_records()
+    records, data_source = list_task_snapshot()
     queue_states = {"pending", "queued"}
     active_states = {"running"}
     state_counts: dict[str, int] = {}
@@ -87,6 +90,7 @@ def media_task_runtime_status() -> MediaTaskRuntimeStatus:
         queue_depth=queue_depth,
         active_tasks=active_tasks,
         total_tasks=len(records),
+        data_source=data_source,
         state_counts=state_counts,
         capabilities=capabilities,
         health_state=runtime_health["health_state"],
@@ -109,15 +113,15 @@ def get_media_task(task_id: str) -> MediaTaskStatus | None:
 
 def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
     try:
-        parse_media_task_payload(body.capability, body.payload)
-    except Exception as exc:
+        parsed_payload = parse_media_task_payload(body.capability, body.payload)
+    except Exception:
         return MediaTaskSubmitResponse(
             request_id=body.request_id,
             result_state="failed",
             capability=body.capability,
             error=RuntimeErrorBody(
                 code="invalid_payload",
-                message=str(exc)[:512] or "invalid task payload",
+                message="invalid task payload",
                 retryable=False,
                 failure_class="invalid_upstream_response",
             ),
@@ -135,17 +139,17 @@ def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
         provider_id=provider_id,
         backend_id=backend_id,
         submitted_at=now,
-        payload=dict(body.payload),
+        payload=public_metadata(parsed_payload.model_dump()),
     )
     store_task_record(record)
 
     try:
         dispatch_sing_task(record, body)
-    except Exception as exc:
+    except Exception:
         mark_task_failed(
             record,
             code="task_dispatch_failed",
-            message=str(exc)[:512] or "task dispatch failed",
+            message="task dispatch failed",
             failure_class="internal_error",
             retryable=False,
             notify_bot=True,
@@ -292,6 +296,42 @@ def task_status_from_record(record: MediaTaskRecord) -> MediaTaskStatus:
         error=record.error,
         data=record.data,
         stages=record.stages,
+        metadata=public_metadata(record.payload),
+        callback_state=record.callback_state,  # type: ignore[arg-type]
+        callback_finished_at=record.callback_finished_at,
+        callback_result_code=record.callback_result_code,  # type: ignore[arg-type]
+    )
+
+
+def list_media_tasks(
+    *,
+    capability: MediaCapabilityId | None = None,
+    state: TaskState | None = None,
+    request_id: str | None = None,
+    submitted_after: float | None = None,
+    submitted_before: float | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> MediaTaskListResponse:
+    records, data_source = list_task_snapshot()
+    scoped = [
+        record
+        for record in records
+        if (capability is None or record.capability == capability)
+        and (state is None or record.state == state)
+        and (request_id is None or record.request_id == request_id)
+        and (submitted_after is None or record.submitted_at >= submitted_after)
+        and (submitted_before is None or record.submitted_at <= submitted_before)
+    ]
+    scoped.sort(key=lambda record: (record.submitted_at, record.task_id), reverse=True)
+    items = [task_status_from_record(record) for record in scoped[offset : offset + limit]]
+    return MediaTaskListResponse(
+        total=len(scoped),
+        count=len(items),
+        offset=offset,
+        limit=limit,
+        items=items,
+        data_source=data_source,
     )
 
 
@@ -318,25 +358,27 @@ def dispatch_sing_task(record: MediaTaskRecord, body: MediaTaskSubmitRequest) ->
 
 
 def refresh_sing_task_state(record: MediaTaskRecord) -> None:
-    if record.capability != "media.sing" or record.state in {"succeeded", "failed", "cancelled"}:
+    if record.state in {"succeeded", "failed", "cancelled", "timeout"}:
         return
     if not record.celery_task_id:
         return
-    async_result = celery_app.AsyncResult(record.celery_task_id)
-    state = str(async_result.state or "").upper()
+    try:
+        async_result = celery_app.AsyncResult(record.celery_task_id)
+        state = str(async_result.state or "").upper()
+    except Exception:
+        return
     if state in {"PENDING", "RECEIVED"}:
         update_task_record(record.task_id, state="queued")
         return
     if state in {"STARTED", "RETRY"}:
-        mark_task_running(record)
+        update_task_record(record.task_id, state="running")
         return
     if state == "SUCCESS":
-        result_ok = True
         try:
-            result_ok = bool(async_result.result)
+            result_ok = async_result.result
         except Exception:
-            result_ok = True
-        if not result_ok:
+            return
+        if result_ok is False:
             mark_task_failed(
                 record,
                 code="sing_task_failed",
@@ -345,20 +387,18 @@ def refresh_sing_task_state(record: MediaTaskRecord) -> None:
                 retryable=False,
             )
             return
-        mark_task_succeeded(record, data={"celery_task_id": record.celery_task_id})
+        if result_ok is True:
+            mark_task_succeeded(record, data={"celery_task_id": record.celery_task_id})
         return
-    if state in {"FAILURE", "REVOKED"}:
-        message = "sing task failed"
-        if state == "FAILURE":
-            try:
-                message = str(async_result.result)[:512]
-            except Exception:
-                message = "sing task failed"
+    if state == "REVOKED":
+        update_task_record(record.task_id, state="cancelled", finished_at=time.time())
+        return
+    if state == "FAILURE":
+        message = "media task failed"
         mark_task_failed(
             record,
-            code="sing_task_failed",
+            code="media_task_failed",
             message=message,
             failure_class="task_failed",
             retryable=False,
-            notify_bot=True,
         )

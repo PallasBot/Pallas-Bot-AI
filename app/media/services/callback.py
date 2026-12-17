@@ -2,6 +2,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger, task_log
+from app.media.execution import execution_finished
 from app.utils.retry import async_retry
 
 CALLBACK_URL = f"http://{settings.callback_host}:{settings.callback_port}/callback"
@@ -65,6 +66,8 @@ async def callback(
     agent_trace: str | None = None,
 ):
     callback_url = f"{CALLBACK_URL}/{request_id}"
+    if status in {"success", "failed"}:
+        execution_finished(request_id, succeeded=status == "success")
 
     data = {"status": status}
     task_log(

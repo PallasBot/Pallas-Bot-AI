@@ -2,6 +2,7 @@ import asyncio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_clause, logger
+from app.media.execution import execution_stage, execution_started
 from app.media.models import resolve_tts_request
 from app.media.services.callback import callback
 from app.media.services.translator import translate_for_tts
@@ -46,6 +47,8 @@ def tts_task(request_id: str, text: str, media_type: str = "wav"):
 
 async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
     logger.info("tts task started{} media_type={}", log_id_clause(request_id, label="request_id"), media_type)
+    await execution_started(request_id, "media.tts")
+    await execution_stage(request_id, "synthesize", "started")
     try:
         with gpu_locker.acquire(
             unload_llm=True,
@@ -60,11 +63,14 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
             audio_data = tts_handle(req)
     except Exception:
         logger.exception("tts task init or run failed{}", log_id_clause(request_id, label="request_id"))
+        await execution_stage(request_id, "synthesize", "failed")
         await callback(request_id, status="failed")
         return
     if audio_data:
+        await execution_stage(request_id, "synthesize", "completed")
         logger.info("tts task completed{} bytes={}", log_id_clause(request_id, label="request_id"), len(audio_data))
         await callback(request_id, audio=audio_data)
     else:
+        await execution_stage(request_id, "synthesize", "failed")
         logger.warning("tts task produced no output{}", log_id_clause(request_id, label="request_id"))
         await callback(request_id, status="failed")

@@ -6,6 +6,7 @@ import anyio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_suffix, logger, task_log
+from app.media.execution import execution_stage, execution_started
 from app.media.services.callback import callback
 
 
@@ -32,11 +33,15 @@ async def _request_task_async(request_id: str, song_id: int):
 
     # 从网易云下载
     task_log("request task started{} song_id={}", log_id_suffix(request_id), song_id)
+    await execution_started(request_id, "media.request")
+    await execution_stage(request_id, "download", "started")
     origin = await download(song_id)
     if not origin:
         logger.error("request task download failed{} song_id={}", log_id_suffix(request_id), song_id)
+        await execution_stage(request_id, "download", "failed")
         await callback(request_id, status="failed")
         return False
+    await execution_stage(request_id, "download", "completed")
 
     # 直接回调回去
 

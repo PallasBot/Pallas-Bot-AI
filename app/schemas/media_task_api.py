@@ -15,7 +15,8 @@ from app.schemas.runtime_api import (
     RuntimePolicy,
 )
 
-MediaCapabilityId = Literal["media.sing"]
+MediaCapabilityId = Literal["media.sing", "media.tts", "media.play", "media.request", "media.draw"]
+SubmitCapabilityId = Literal["media.sing"]
 TaskState = Literal["pending", "queued", "running", "succeeded", "failed", "cancelled"]
 
 
@@ -29,7 +30,7 @@ class SingTaskPayload(BaseModel):
 
 class MediaTaskSubmitRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=128)
-    capability: MediaCapabilityId
+    capability: SubmitCapabilityId
     caller: RuntimeCaller
     context: RuntimeContext = Field(default_factory=RuntimeContext)
     policy: RuntimePolicy = Field(default_factory=RuntimePolicy)
@@ -62,6 +63,7 @@ class MediaTaskStatus(BaseModel):
     failure_class: str | None = None
     error: RuntimeErrorBody | None = None
     data: dict[str, Any] | None = None
+    stages: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class MediaTaskCapabilityRuntime(BaseModel):

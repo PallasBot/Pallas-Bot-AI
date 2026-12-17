@@ -6,6 +6,7 @@ import anyio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_suffix, logger
+from app.media.execution import execution_stage, execution_started
 from app.media.services.callback import callback
 from app.workers.sing.cache_paths import speaker_cache_dir
 
@@ -60,6 +61,8 @@ def play_task(request_id: str, speaker: str = ""):
 async def _play_task_async(request_id: str, speaker: str = ""):
     try:
         logger.info("play task started{} speaker={}", log_id_suffix(request_id, label="request_id"), speaker or "<any>")
+        await execution_started(request_id, "media.play")
+        await execution_stage(request_id, "select_song", "started")
         rand_music, source = get_random_song(speaker)
         if not rand_music:
             logger.warning(
@@ -69,8 +72,10 @@ async def _play_task_async(request_id: str, speaker: str = ""):
                 SONG_PATH,
                 MUSIC_PATH,
             )
+            await execution_stage(request_id, "select_song", "failed")
             await callback(request_id, status="failed")
             return False
+        await execution_stage(request_id, "select_song", "completed")
 
         progress_kwargs: dict = {}
         if "_spliced" in rand_music:
@@ -98,6 +103,7 @@ async def _play_task_async(request_id: str, speaker: str = ""):
             progress_kwargs or {},
         )
 
+        await execution_stage(request_id, "load_song", "started")
         try:
             async with await anyio.open_file(rand_music, "rb") as f:
                 audio_content = await f.read()
@@ -108,8 +114,10 @@ async def _play_task_async(request_id: str, speaker: str = ""):
                 rand_music,
                 exc,
             )
+            await execution_stage(request_id, "load_song", "failed")
             await callback(request_id, status="failed")
             return False
+        await execution_stage(request_id, "load_song", "completed")
 
         logger.info(
             "play task sending audio callback{} path={} bytes={} progress={}",

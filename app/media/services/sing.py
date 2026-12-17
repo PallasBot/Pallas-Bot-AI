@@ -3,6 +3,12 @@ from fastapi import HTTPException
 from app.core.celery import require_celery_task_package, resolve_celery_queue_for_task
 from app.core.config import settings
 from app.core.logger import log_id_clause, logger, short_log_id
+from app.media.execution import (
+    attach_celery_task,
+    emit_execution_progress,
+    execution_finished,
+    register_execution,
+)
 from app.media.models import resolve_sing_speaker
 
 
@@ -26,10 +32,27 @@ async def sing(
     ensure_sing_worker()
     resolved = resolve_sing_speaker(speaker)
     length = sing_length if sing_length is not None and sing_length > 0 else settings.sing_length
-    task = sing_task.apply_async(
-        args=(request_id, resolved, song_id, length, chunk_index, key),
-        queue=resolve_celery_queue_for_task("sing"),
+    register_execution(
+        request_id,
+        "media.sing",
+        metadata={
+            "speaker": resolved,
+            "song_id": song_id,
+            "key": key,
+            "chunk_index": chunk_index,
+            "sing_length": length,
+        },
     )
+    try:
+        task = sing_task.apply_async(
+            args=(request_id, resolved, song_id, length, chunk_index, key),
+            queue=resolve_celery_queue_for_task("sing"),
+        )
+    except Exception:
+        execution_finished(request_id, succeeded=False)
+        raise
+    attach_celery_task(request_id, task.id)
+    await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "sing task submitted{} speaker={} song_id={} task={}",
         log_id_clause(request_id, label="request_id"),
@@ -45,10 +68,17 @@ async def play(request_id: str, speaker: str = ""):
 
     ensure_sing_worker()
     resolved = resolve_sing_speaker(speaker) if (speaker or "").strip() else (speaker or "")
-    task = play_task.apply_async(
-        args=(request_id, resolved),
-        queue=resolve_celery_queue_for_task("play"),
-    )
+    register_execution(request_id, "media.play", metadata={"speaker": resolved or None})
+    try:
+        task = play_task.apply_async(
+            args=(request_id, resolved),
+            queue=resolve_celery_queue_for_task("play"),
+        )
+    except Exception:
+        execution_finished(request_id, succeeded=False)
+        raise
+    attach_celery_task(request_id, task.id)
+    await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "play task submitted{} speaker={} task={}",
         log_id_clause(request_id, label="request_id"),
@@ -62,10 +92,17 @@ async def download(request_id: str, song_id: int):
     from app.workers.fast import request_task
 
     ensure_sing_worker()
-    task = request_task.apply_async(
-        args=(request_id, song_id),
-        queue=resolve_celery_queue_for_task("request"),
-    )
+    register_execution(request_id, "media.request", metadata={"song_id": song_id})
+    try:
+        task = request_task.apply_async(
+            args=(request_id, song_id),
+            queue=resolve_celery_queue_for_task("request"),
+        )
+    except Exception:
+        execution_finished(request_id, succeeded=False)
+        raise
+    attach_celery_task(request_id, task.id)
+    await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "download task submitted{} song_id={} task={}",
         log_id_clause(request_id, label="request_id"),

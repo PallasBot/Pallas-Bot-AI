@@ -20,6 +20,7 @@ from app.media.store import (
     MediaTaskRecord,
     clear_media_task_store,
     get_record,
+    get_record_by_request_id,
     list_task_records,
     store_task_record,
     update_task_record,
@@ -96,11 +97,11 @@ def media_task_runtime_status() -> MediaTaskRuntimeStatus:
 
 
 def get_media_task(task_id: str) -> MediaTaskStatus | None:
-    record = get_record(task_id)
+    record = get_record(task_id) or get_record_by_request_id(task_id)
     if record is None:
         return None
     refresh_sing_task_state(record)
-    refreshed = get_record(task_id)
+    refreshed = get_record(record.task_id)
     if refreshed is None:
         return None
     return task_status_from_record(refreshed)
@@ -290,6 +291,7 @@ def task_status_from_record(record: MediaTaskRecord) -> MediaTaskStatus:
         failure_class=record.failure_class,
         error=record.error,
         data=record.data,
+        stages=record.stages,
     )
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 
 from app.http.api_errors import MEDIA_TASK_NOT_FOUND
+from app.media.execution import emit_execution_progress
 from app.media.runtime import (
     get_media_task,
     media_task_runtime_status,
@@ -20,7 +21,10 @@ router = APIRouter()
 
 @router.post("/media/tasks", response_model=MediaTaskSubmitResponse)
 async def post_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
-    return submit_media_task(body)
+    response = submit_media_task(body)
+    if response.result_state == "accepted":
+        await emit_execution_progress(body.request_id, "queued", "completed")
+    return response
 
 
 @router.get("/media/tasks/runtime", response_model=MediaTaskRuntimeStatus)

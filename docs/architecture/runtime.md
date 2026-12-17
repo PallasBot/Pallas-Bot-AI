@@ -21,7 +21,7 @@
 | 媒体任务 / 模型 | `/v1/media/*` | voices、defaults、异步任务等 |
 | 酒后 RWKV | `POST /api/chat/{id}` 等 | 可选遗留路径；与 Bot 内核 Provider 聊天无关 |
 
-任务完成后经带 Bearer 的 `/callback` 回推 Bot。`/health`、`/api/health` 与 API docs 为公开的最小信息入口。群口令侧见官方扩展 [Plugin-Ai-Media](https://github.com/PallasBot/Plugin-Ai-Media)。
+任务完成后经带 Bearer 的 `/callback` 回推 Bot；执行期间在排队与关键阶段经同 Bearer 调用 Bot 的内部进度接口 `/pallas/api/internal/media-tasks/{request_id}/progress`，供控制台媒体任务页展示阶段；任务记录与阶段同时保存在本仓媒体任务存储（Redis 索引支持按 `request_id` 跨进程查询）。`/health`、`/api/health` 与 API docs 为公开的最小信息入口。群口令侧见官方扩展 [Plugin-Ai-Media](https://github.com/PallasBot/Plugin-Ai-Media)。
 
 ## 与 Bot 的边界
 

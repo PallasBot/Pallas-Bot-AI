@@ -1,131 +1,101 @@
 <div align="center">
+  <img alt="Pallas-Bot" src="https://raw.githubusercontent.com/PallasBot/Pallas-Bot/dev/docs/plugins/assets/brand-avatar.png" width="220" height="220" />
+  <h1>Pallas-Bot-AI</h1>
 
-<img alt="LOGO" src="https://github.com/user-attachments/assets/fe654813-bf37-4e5f-9c7d-98d867016618" width=427 height=276/>
+  <p><b>给牛牛添上唱歌和说话的本事。</b><br>
+  Pallas-Bot 可选的媒体运行时，负责翻唱、点歌和语音合成。</p>
 
-# Pallas-Bot-AI
+[![最新版本](https://img.shields.io/github/v/release/PallasBot/Pallas-Bot-AI)](https://github.com/PallasBot/Pallas-Bot-AI/releases/latest)
+[![license](https://img.shields.io/badge/license-AGPL3.0-FE7D37)](./LICENSE)
+[![python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org/)
+[![stars](https://img.shields.io/github/stars/PallasBot/Pallas-Bot-AI?style=social)](https://github.com/PallasBot/Pallas-Bot-AI/stargazers)
 
-<br>
-
-Pallas-Bot 的可选媒体后端（与本体解耦）：唱歌、TTS 等。聊天由 Bot 内核直连 Provider。
-
+[Bot 主仓](https://github.com/PallasBot/Pallas-Bot) · [文档站](https://PallasBot.github.io/Pallas-Bot-Docs/) · [AI Runtime 安装](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime) · [反馈问题](https://github.com/PallasBot/Pallas-Bot-AI/issues)
 </div>
 
-## 简介
+## 🐮 牛牛多了什么本事？
 
-使用 FastAPI + Celery(Redis) 为 [Pallas-Bot](https://github.com/PallasBot/Pallas-Bot) 提供**媒体**能力（唱歌 / TTS 等）。任务异步执行，完成后通过 `/callback` 回推 Bot。
+安装 [Pallas-Bot](https://github.com/PallasBot/Pallas-Bot)、官方扩展 [pallas-plugin-ai-media](https://github.com/PallasBot/Plugin-Ai-Media)，并准备好本服务和对应资源后，牛牛可以：
 
-Bot 侧请安装官方扩展 [`pallas-plugin-ai-media`](https://github.com/PallasBot/Plugin-Ai-Media)（`牛牛唱歌` / `牛牛说`），并配置 `AI_SERVER_HOST` / `AI_SERVER_PORT`（或控制台媒体服务地址）。
-
-默认启动 **media worker + API**（`uv run pallas-ai start` 或 `./scripts/ai_bootstrap.sh`）。
-
-- 文档索引：[docs/README.md](./docs/README.md)
-- 部署细节：[docs/Deployment.md](./docs/Deployment.md)
-- 运行时边界：[docs/architecture/runtime.md](./docs/architecture/runtime.md)
-
-## 快速开始（媒体服务）
-
-### 方式 A：一键脚本（推荐，本机开发）
-
-```bash
-cp .env.example .env
-# 编辑 CALLBACK_HOST / CALLBACK_PORT 指向已运行的 Bot（默认 localhost:8088）
-# 网易云搜索和详情始终要求配置该 token；未配置时返回 HTTP 503。
-# 在 Bot WebUI「AI 配置 → 媒体 → 媒体服务 → 连接 → Bearer Token」设置，并与此值保持一致。
-# 建议设置 PALLAS_AI_API_TOKEN，与 Bot / 插件 Bearer 一致
-./scripts/ai_bootstrap.sh
-```
-
-默认依次完成：安装 **媒体栈**（`uv sync --all-groups --extra cpu`，含 torch）→ 初始化子模块（`git submodule update --init --recursive`，含 DDSP-SVC / GPT-SoVITS / RVC）→ 启动 media worker + API。
-
-**Windows**：bootstrap 会用 `docker compose` 拉 Redis。请先安装并**启动** [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)（托盘就绪），或本机/WSL 自备 Redis 后在 `.env` 设置 `REDIS_URL`。普通聊天不需要本 Runtime。
-
-唱歌 / TTS 的音频处理需要 **ffmpeg** 在 PATH 中，bootstrap 会检测并提示（Windows 可 `winget install --id Gyan.FFmpeg -e`，装完新开终端）。
-
-| 场景 | 命令 |
+| 在群里发送 | 牛牛会做什么 |
 | --- | --- |
-| 仅体检 | `./scripts/ai_bootstrap.sh --check-only` |
-| 只装不启动 | `./scripts/ai_bootstrap.sh --no-start` |
-| 媒体 + NVIDIA GPU torch | `PALLAS_GPU=1 ./scripts/ai_bootstrap.sh` |
+| `牛牛唱歌 晴天` | 用配置好的音色翻唱指定歌曲 |
+| `牛牛点歌 晴天` | 播放网易云音乐原曲 |
+| `牛牛唱歌` | 从已有翻唱缓存中随机播放一首 |
+| `牛牛说 你好呀` | 把空格后的文字读出来 |
 
-依赖矩阵目前仍是**未验收候选，不能用于部署**：完整解析超时、锁未更新，候选依赖和模型栈未安装/验证。目标是默认 GPU cu130 以保留 Blackwell（`sm_120`）支持、CPU 使用 torch 2.13.0 + torchaudio 2.11.0；仅本次 RTX 3060 验证候选使用 `gpu-cu126`，它不是通用 CUDA 12.6 或 Blackwell 选项。`cpu`、`gpu` 与 `gpu-cu126` 互斥；驱动需支持所选 CUDA 运行时。
+普通聊天、记忆和工具调用由 Bot 内核直接连接模型提供方，**不需要部署本服务**。本仓还保留可选的遗留 RWKV 酒后对话，和普通 LLM 聊天是两条独立路径。
 
-### 方式 B：Docker
+## 🚀 怎么接入？
 
-```bash
-# 完整栈（Redis + AI + Bot 等），定义见 docker-compose.yml
-docker compose up -d
-curl -s http://127.0.0.1:9099/health | python3 -m json.tool
-```
+### 本机源码部署：从 Bot 控制台安装
 
-只在本机跑 AI、想用容器 Redis 时，先 `docker compose up -d redis`，再按下方「手动启动」运行。
+1. 部署 [Pallas-Bot](https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart) 并安装媒体插件，打开 **数据 → 媒体 → 媒体服务**。
+2. 选择「下载并安装」，预览安装计划。核对 Redis 来源、磁盘空间和所需资源。唱歌和语音合成需要 `ffmpeg`；使用 GPU 时还要检查 NVIDIA 驱动。
+3. 确认计划，允许安装器准备连接凭据并启动服务。查看能力自检结果，按提示补齐模型并配置音色。
+4. 在测试群发送上表中对应的命令，确认收到音频。首次试唱请带上歌名，随机播放需要已有翻唱缓存。
 
-全功能 GPU 镜像：`docker build -t pallasbot/pallas-bot-ai:latest .`
+**Redis 怎么选？** 已有 Redis（包括 Docker 实例）时，在 AI 服务的 `.env` 中显式设置 `REDIS_URL`，再重新预检。安装器优先使用该连接，不会自动沿用 Bot 的全局 Redis。没有现成实例时，Debian 13 amd64 上以非 root 身份运行的本机受管安装可在预检通过后创建专用 Redis；其他环境请自行提供 Redis。详见 [AI Runtime 安装指南](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/install/ai-runtime)。
 
-Bot 也在 Docker、且与本栈**不同网络**时：让 Bot 挂入固定网络，`AI_SERVER_HOST=pallasbot-ai`，本侧 `CALLBACK_HOST` 用 Bot 容器名。示例：[deploy/docker-compose.bot-join-ai.example.yml](deploy/docker-compose.bot-join-ai.example.yml)。
+### Docker 或远程部署：连接已有服务
 
-### 手动启动
+在运行 AI 服务的环境中配置 Redis，将 `PALLAS_AI_API_TOKEN` 与 Bot 控制台「媒体服务」中的 Bearer Token 设为同一值。将 `CALLBACK_HOST` / `CALLBACK_PORT` 指向 AI 服务能访问的 Bot 地址。跨容器或跨机器时，`localhost` 只指向当前环境。
 
-需要 Redis（Celery broker）；没有可先 `docker compose up -d redis`，或在 `.env` 设置 `REDIS_URL`。音频处理另需 **ffmpeg** 在 PATH。
+> [!IMPORTANT]
+> 本文对应 `dev` 分支，稳定版可能尚未包含部分功能。部署前请按 [部署指南](docs/Deployment.md) 选择 CPU 或 GPU 环境，并在目标设备上验证实际推理。
 
-```bash
-cp .env.example .env
-uv sync --all-groups --extra cpu     # 或 --extra gpu
-git submodule update --init --recursive   # DDSP-SVC / GPT-SoVITS / RVC
-uv run pallas-ai start
-```
+Docker 稳定镜像 `pallasbot/pallas-bot-ai:latest` 与 `dev` 源码不是同一发布渠道；`dev` 镜像需要手动触发构建，不能保证与最新提交同步。仓库根目录的 `docker-compose.yml` 包含旧版 Bot / MongoDB 编排，不应直接作为当前 Bot 的新装全栈配置；请参考 [Bot Docker 部署指南](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker) 和 [AI 部署说明](docs/Deployment.md)，按实际环境核对网络、Redis、回调与鉴权。
+
+## 🛠️ 管理与排障
+
+在 Bot 控制台打开 **数据 → 媒体**，先看「媒体任务」中的排队状态、执行阶段和结果，再按问题选择「运行日志」来源：
+
+| 问题 | 日志来源 |
+| --- | --- |
+| 服务启动失败、请求未到达或鉴权失败 | Web 服务（`uvicorn`） |
+| 翻唱、语音合成或模型加载失败 | 媒体队列（`celery-media`） |
+| 点歌或随机播放没有响应 | 快速队列（`celery-fast`） |
+
+在已安装的 AI Runtime 目录中，可以使用统一入口管理 API 和两个 worker：
 
 ```bash
 uv run pallas-ai status
-uv run pallas-ai stop
+uv run pallas-ai start
 uv run pallas-ai restart media
 uv run pallas-ai restart fast
+uv run pallas-ai stop
 ```
 
-日志在 `logs/`：`api.log`、`celery-media.log`、`celery-fast.log`。`pallas-ai` 是 API 与 media/fast worker 的统一入口，默认目标 `all`，也可只操作 `api` / `media` / `fast`（如 `uv run pallas-ai restart media`）。`restart-clean` 先清理遗留 Celery 任务状态再重启，`purge-stale` 仅清理任务状态。完整命令见 [docs/Deployment.md](docs/Deployment.md)。
-
-### 自检与 API
+源码部署的日志位于 `logs/`。使用默认端口时，可在 AI 服务所在机器检查 API 是否响应：
 
 ```bash
 curl -s http://127.0.0.1:9099/health | python3 -m json.tool
 ```
 
-关注 `media_tasks`、`tts` 等字段（按已启用端点返回）。`health` 中会提示推荐前缀 `/v1`。
+健康检查仅说明服务能够响应，不代表模型推理或 Bot 回调已验证。控制台的能力检查可进一步检查资源与 worker；最终仍需实际提交任务并确认收到媒体结果。
 
-对外推荐 **`/v1`**（配置了 `PALLAS_AI_API_TOKEN` 时须带 Bearer）；网易云搜索与歌曲详情始终要求配置该 token，未配置时返回 HTTP 503。`/api` 为兼容入口（deprecated）。
+> [!WARNING]
+> `dev` 的 `/api` 和 `/v1` 业务接口及 AI → Bot 回调需要匹配的 Bearer Token；未配置时业务接口返回 503，回调不会匿名发送。不要将未受保护的服务端口直接暴露到公网。`/v1` 是推荐接口，`/api` 保留兼容；接口与任务状态详情见 [运行时架构](docs/architecture/runtime.md)。
 
-```bash
-# 示例：提交 TTS（request_id 由调用方生成，完成后走 Bot /callback）
-curl -s -X POST "http://127.0.0.1:9099/v1/tts/${REQUEST_ID}" \
-  -H "Authorization: Bearer ${PALLAS_AI_API_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{"text":"你好"}'
-```
+## 📖 文档与相关项目
 
----
-
-## 项目结构
-
-- `app/http` — FastAPI 路由（`/api` 兼容、`/v1` 推荐）
-- `app/media` — 媒体门面、运行时、SVC 注册表与本地服务
-- `app/workers` — Celery 媒体任务（`sing` / `tts` / 遗留酒后 `chat` RWKV）
-- `docs` — 部署与架构文档
-- `tests` — 单测
-
-## 相关仓库
+- [文档索引](docs/README.md) · [部署指南](docs/Deployment.md) · [运行时架构](docs/architecture/runtime.md)
+- [LLM 对话、媒体与 AI Runtime](https://PallasBot.github.io/Pallas-Bot-Docs/guide/ai-runtime-choice) · [唱歌插件](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/sing) · [TTS 插件](https://PallasBot.github.io/Pallas-Bot-Docs/plugins/tts)
 
 | 仓库 | 说明 |
 | --- | --- |
-| [Pallas-Bot](https://github.com/PallasBot/Pallas-Bot) | Bot 本体（通过 `AI_SERVER_*` 连接本服务） |
-| [Plugin-Ai-Media](https://github.com/PallasBot/Plugin-Ai-Media) | 官方扩展：牛牛唱歌 / 牛牛说 |
+| [Pallas-Bot](https://github.com/PallasBot/Pallas-Bot) | Bot 本体与普通 LLM 聊天 |
+| [Plugin-Ai-Media](https://github.com/PallasBot/Plugin-Ai-Media) | 唱歌、点歌与语音扩展 |
 | [Pallas-Bot-WebUI](https://github.com/PallasBot/Pallas-Bot-WebUI) | 控制台前端 |
-| [Pallas-Bot-Docs](https://github.com/PallasBot/Pallas-Bot-Docs) | 文档站 |
-| [Pallas-Bot-Community-Stats](https://github.com/PallasBot/Pallas-Bot-Community-Stats) | 社区统计与语料中心 |
+| [Pallas-Bot-Docs](https://github.com/PallasBot/Pallas-Bot-Docs) | 文档站源码 |
+| [TogetsuDo on Hugging Face](https://huggingface.co/TogetsuDo) | 社区 RVC / DDSP-SVC 音色模型 |
 
-## 开发
+## 💻 开发与贡献
 
-```bash
-uv run pytest
-uv run ruff check app/ tests/
-```
+欢迎参与代码、文档和问题反馈。开发环境、验证命令与分支约定见 [AGENTS.md](AGENTS.md)；媒体服务的接口与回调边界见 [运行时架构](docs/architecture/runtime.md)。
 
-完整环境见 [docs/Deployment.md](./docs/Deployment.md)。
+[开发与部署交流群](https://qm.qq.com/q/yIiAajYwms) · [Bot 贡献指南](https://github.com/PallasBot/Pallas-Bot/blob/dev/CONTRIBUTING.md)
+
+## 📄 许可证
+
+本项目采用 [AGPL-3.0](LICENSE)（GNU Affero General Public License v3.0）许可证。模型、音色和第三方资源请另行遵循各自的使用条件。

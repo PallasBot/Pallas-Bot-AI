@@ -58,16 +58,14 @@ Bot 与本栈不同网络时：`AI_SERVER_HOST=pallasbot-ai`，本侧 `CALLBACK_
 
 ### 步骤
 
-1. 依赖（媒体栈，含 torch；当前候选尚不可部署）：
-
-当前候选的完整解析已超时，`uv.lock` 尚未更新，依赖与模型栈未安装/验证。以下命令暂不可作为部署指令。
+1. 安装媒体依赖并初始化子模块。仓库已提供 `uv.lock`，可用 `uv lock --check --offline` 检查锁文件与项目声明是否一致。该检查不验证驱动兼容性或模型推理。
 
 ```bash
 uv sync --all-groups --extra cpu   # 或 --extra gpu
 git submodule update --init --recursive
 ```
 
-候选目标是 `--extra gpu` 使用 **torch 2.13.0 + cu130**，以保留 RTX 50 / `sm_120` 支持；CPU 线使用 torch 2.13.0 + torchaudio 2.11.0。仅本次 RTX 3060 验证候选使用 `--extra gpu-cu126`，不是通用 CUDA 12.6 或 Blackwell 选项。`cpu`、`gpu` 与 `gpu-cu126` 三个 extra 互斥；驱动需支持所选 CUDA 运行时。目标版本在完成解析与验收前不构成可用性声明。
+`cpu`、`gpu` 与 `gpu-cu126` 三选一。当前锁文件中，CPU 组合为 torch 2.13.0 与 torchaudio 2.11.0，`gpu` 对应 cu130。`gpu-cu126` 仅供 RTX 3060 验证使用。驱动需支持所选 CUDA 运行时；各组合仍需在目标设备上完成安装、模型加载和推理验证。
 
 RVC WebUI 源码仍由子模块保留，但 Gradio 不属于主 API 安装集合；独立 WebUI 尚无已验证的安全运行环境。本部署步骤不会安装它，也不要把子模块中的旧 requirements 装进主环境。
 

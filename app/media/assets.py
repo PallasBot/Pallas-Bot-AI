@@ -143,7 +143,7 @@ def _active_job(base: Path, aid: str) -> dict | None:
     job = (owner or {}).get("job_id", "")
     if not isinstance(job, str) or len(job) != 32 or any(ch not in "0123456789abcdef" for ch in job):
         return None
-    return _read_json(_job_path(base, job))
+    return get_download_job(job, base)
 
 
 def manifest_status(root: Path | None = None, capabilities: list[str] | None = None) -> dict:
@@ -747,11 +747,9 @@ def get_download_job(job_id: str, root: Path | None = None) -> dict[str, Any] | 
     base = repo_root(root)
     payload = _read_json(_job_path(base, job_id))
     if payload and payload["state"] == "running":
-        # If all owning locks are free the original process exited; no false running state.
+        # Inference can hold asset locks after the downloader has exited.
         try:
-            with ExitStack() as stack:
-                for aid in sorted(payload["assets"]):
-                    stack.enter_context(asset_lock(_work_dir(base), aid))
+            with asset_lock(_work_dir(base), f"job-{job_id}"):
                 payload = _read_json(_job_path(base, job_id))
                 if payload and payload["state"] == "running":
                     payload.update(
@@ -816,6 +814,8 @@ def _start_download_job(base: Path, selected: list[str]) -> dict[str, Any]:
         "updated_at": time.time(),
     }
     try:
+        if missing:
+            stack.enter_context(asset_lock(_work_dir(base), f"job-{job_id}"))
         _publish_job(base, payload)
         for aid in selected:
             _atomic_json(_work_dir(base) / f"{aid}.owner.json", {"job_id": job_id})

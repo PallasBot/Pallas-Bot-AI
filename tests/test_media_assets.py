@@ -365,7 +365,10 @@ def test_process_exit_resumes_validated_archive_without_redownload(
     try:
         assert proc.wait(timeout=10) == 19
         job_id = (tmp_path / "first-job").read_text()
-        assert get_download_job(job_id, tmp_path)["error"] == "interrupted"
+        with assets.asset_use(["tts"], root=tmp_path):
+            with pytest.raises(assets.AssetBusyError):
+                start_download_job(root=tmp_path, assets=["tts"])
+            assert get_download_job(job_id, tmp_path)["error"] == "interrupted"
         monkeypatch.setattr(assets, "urlretrieve", lambda *a, **kw: pytest.fail("validated archive redownloaded"))
         download_and_extract_missing(root=tmp_path, asset_ids=["tts"])
         assert assets.asset_content_ready("tts", tmp_path)

@@ -36,6 +36,9 @@ jobs:
       with:
         submodules: recursive
 
+    - name: Verify minimum Bot release
+      run: bash .github/check-bot-release.sh
+
     - name: Load CUDA version
       id: cuda
       run: |

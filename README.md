@@ -28,6 +28,8 @@
 
 ## 🚀 怎么接入？
 
+最低支持 [Pallas-Bot v4.5.0](https://github.com/PallasBot/Pallas-Bot/releases/tag/v4.5.0)（`d9b0e687`），完整提交号见 [兼容性清单](release-manifest.json)。该版本可手动配置媒体服务。下文的受管安装增强、专用 Redis、任务进度与快速队列日志预计随 Bot v4.6.0 和配套 WebUI 提供。
+
 ### 本机源码部署：从 Bot 控制台安装
 
 1. 部署 [Pallas-Bot](https://PallasBot.github.io/Pallas-Bot-Docs/guide/quickstart) 并安装媒体插件，打开 **数据 → 媒体 → 媒体服务**。

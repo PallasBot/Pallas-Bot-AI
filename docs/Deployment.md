@@ -9,7 +9,7 @@
 | 组件 | 最低要求 | 校验方式 |
 | --- | --- | --- |
 | **Pallas-Bot-AI** | `api_version` ≥ `4.1.0` | `GET /health` → `api_version` |
-| **Pallas-Bot** | 支持 `AI_SERVER_*` 的 V4 线 | 启动日志 / WebUI 媒体服务 |
+| **Pallas-Bot** | ≥ 4.5.0（基础接入） | 启动日志 / [兼容性清单](../release-manifest.json) |
 | **Redis** | 可达（Celery broker） | AI 仓 `REDIS_URL`；compose 已含 redis |
 
 本机一键：`./scripts/ai_bootstrap.sh`（默认装媒体栈并启动 media worker + API）。

@@ -30,6 +30,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify minimum Bot release
+        run: bash .github/check-bot-release.sh
+
       - name: Resolve version
         id: get_version
         run: |
@@ -74,8 +77,11 @@ jobs:
         with:
           tag_name: ${{ steps.get_version.outputs.version }}
           name: Release ${{ steps.get_version.outputs.version }}
+          files: release-manifest.json
           prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease }}
           body: |
+            最低 Bot 版本见随附的 `release-manifest.json`。
+
             ## 更新内容
 
             ${{ steps.changelog.outputs.changelog }}

@@ -1,5 +1,5 @@
 <div align="center">
-  <img alt="Pallas-Bot" src="https://raw.githubusercontent.com/PallasBot/Pallas-Bot/dev/docs/plugins/assets/brand-avatar.png" width="220" height="220" />
+  <img alt="Pallas-Bot-AI 品牌头像" src="./docs/assets/brand-avatar.png" width="220" height="220" />
   <h1>Pallas-Bot-AI</h1>
 
   <p><b>给牛牛添上唱歌和说话的本事。</b><br>

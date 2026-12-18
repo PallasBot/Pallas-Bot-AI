@@ -1,4 +1,8 @@
 import asyncio
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -43,3 +47,32 @@ def test_download_routes_to_fast_queue(monkeypatch, shared_ledger) -> None:
     assert task_id == "celery-request-1"
     _, kwargs = apply_async.call_args
     assert kwargs["queue"] == "fast"
+
+
+def test_fast_worker_registers_tasks_without_sing_dependencies() -> None:
+    """A fast-only worker must not import the sing package to resolve a cache path."""
+    script = """
+import importlib.abc
+import sys
+
+class NoSing(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'app.workers.sing' or fullname.startswith('app.workers.sing.'):
+            raise RuntimeError('fast worker must not import the optional sing runtime')
+
+sys.meta_path.insert(0, NoSing())
+from app.core.celery import celery_app
+celery_app.loader.import_default_modules()
+assert 'play' in celery_app.tasks and 'request' in celery_app.tasks
+assert not any(name.startswith('app.workers.sing') for name in sys.modules)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "CELERY_TASK_PACKAGES": "fast"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

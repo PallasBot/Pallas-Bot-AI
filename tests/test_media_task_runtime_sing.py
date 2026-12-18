@@ -15,7 +15,7 @@ def reset_store() -> None:
     clear_media_task_store()
 
 
-def test_refresh_sing_task_state_marks_failed_on_success_false(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_refresh_sing_task_state_marks_failed_on_success_false(monkeypatch: pytest.MonkeyPatch, shared_ledger) -> None:
     record = MediaTaskRecord(
         task_id="task-sing-false",
         request_id="req-sing-false",

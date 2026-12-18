@@ -227,7 +227,7 @@ def test_callback_read_timeout_marks_unknown_not_media_failure(monkeypatch: pyte
     assert record.callback_state == "unknown"
 
 
-def test_media_callback_adds_safe_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_media_callback_adds_safe_summary(monkeypatch: pytest.MonkeyPatch, shared_ledger) -> None:
     store_task_record(
         MediaTaskRecord(
             task_id="media-1",
@@ -255,3 +255,12 @@ def test_media_callback_adds_safe_summary(monkeypatch: pytest.MonkeyPatch) -> No
     }
     assert elapsed_media_ms(5.0, 4.0) is None
     assert elapsed_media_ms(5.0, float("inf")) is None
+
+
+def test_memory_only_observation_does_not_invent_shared_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_execution("memory-only", "media.tts", metadata={"text_chars": 8})
+    asyncio.run(execution_started("memory-only", "media.tts"))
+    send = AsyncMock(return_value={"message": "ok"})
+    monkeypatch.setattr(callback_mod, "send_callback", send)
+    asyncio.run(callback_mod.callback("memory-only", status="success", audio=b"abc"))
+    assert send.await_args.args[1] == {"status": "success"}

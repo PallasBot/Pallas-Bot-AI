@@ -8,8 +8,8 @@ from app.core.logger import log_id_clause, logger, short_log_id
 from app.media.execution import (
     MediaSubmissionConflictError,
     attach_celery_task,
+    dispatch_is_confirmed,
     emit_execution_progress,
-    execution_finished,
     new_record,
     reserve_execution_submission,
 )
@@ -30,15 +30,30 @@ async def reserve_direct(request_id, capability, metadata, *, arguments=None):
             new_record(request_id, capability, metadata),
             arguments=metadata if arguments is None else arguments,
         )
-        if not created and record.celery_task_id is None and record.state not in {"running", "succeeded"}:
-            raise HTTPException(status_code=503, detail="media task dispatch unconfirmed")
+        if not created and record.state in {"failed", "cancelled", "timeout"}:
+            raise direct_submission_error("task_terminal", "existing media task is terminal")
+        if not created and not dispatch_is_confirmed(record):
+            raise direct_submission_error("dispatch_unknown", "media task dispatch unconfirmed")
         return record, created
     except HTTPException:
         raise
     except MediaSubmissionConflictError as exc:
         raise HTTPException(status_code=409, detail="media request ID conflict") from exc
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="media task reservation unavailable") from exc
+        raise direct_submission_error("reservation_unavailable", "media task reservation unavailable") from exc
+
+
+def direct_submission_error(code: str, message: str) -> HTTPException:
+    # Neither an HTTP 503 nor an ambiguous result clears Bot's existing binding.
+    return HTTPException(status_code=503, detail={"code": code, "message": message})
+
+
+async def confirm_direct_dispatch(record, celery_task_id):
+    confirmed = await asyncio.to_thread(attach_celery_task, record, celery_task_id)
+    if confirmed is None:
+        raise direct_submission_error("dispatch_unknown", "media task dispatch unconfirmed")
+    if confirmed.state in {"failed", "cancelled", "timeout"}:
+        raise direct_submission_error("task_terminal", "existing media task is terminal")
 
 
 async def sing(
@@ -71,11 +86,13 @@ async def sing(
         task = sing_task.apply_async(
             args=(request_id, resolved, song_id, length, chunk_index, key),
             queue=resolve_celery_queue_for_task("sing"),
+            retry=False,
+            argsrepr="(<redacted>)",
         )
-    except Exception:
-        execution_finished(request_id, succeeded=False)
-        raise
-    attach_celery_task(request_id, task.id)
+    except Exception as exc:
+        # The broker could already have accepted the message before disconnect.
+        raise direct_submission_error("dispatch_unknown", "media task dispatch unconfirmed") from exc
+    await confirm_direct_dispatch(record, getattr(task, "id", None))
     await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "sing task submitted{} speaker={} song_id={} task={}",
@@ -92,18 +109,20 @@ async def play(request_id: str, speaker: str = ""):
 
     ensure_sing_worker()
     resolved = resolve_sing_speaker(speaker) if (speaker or "").strip() else (speaker or "")
-    _, created = await reserve_direct(request_id, "media.play", {"speaker": resolved or None})
+    record, created = await reserve_direct(request_id, "media.play", {"speaker": resolved or None})
     if not created:
         return request_id
     try:
         task = play_task.apply_async(
             args=(request_id, resolved),
             queue=resolve_celery_queue_for_task("play"),
+            retry=False,
+            argsrepr="(<redacted>)",
         )
-    except Exception:
-        execution_finished(request_id, succeeded=False)
-        raise
-    attach_celery_task(request_id, task.id)
+    except Exception as exc:
+        # The broker could already have accepted the message before disconnect.
+        raise direct_submission_error("dispatch_unknown", "media task dispatch unconfirmed") from exc
+    await confirm_direct_dispatch(record, getattr(task, "id", None))
     await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "play task submitted{} speaker={} task={}",
@@ -125,11 +144,13 @@ async def download(request_id: str, song_id: int):
         task = request_task.apply_async(
             args=(request_id, song_id),
             queue=resolve_celery_queue_for_task("request"),
+            retry=False,
+            argsrepr="(<redacted>)",
         )
-    except Exception:
-        execution_finished(request_id, succeeded=False)
-        raise
-    attach_celery_task(request_id, task.id)
+    except Exception as exc:
+        # The broker could already have accepted the message before disconnect.
+        raise direct_submission_error("dispatch_unknown", "media task dispatch unconfirmed") from exc
+    await confirm_direct_dispatch(record, getattr(task, "id", None))
     await emit_execution_progress(request_id, "queued", "completed")
     logger.info(
         "download task submitted{} song_id={} task={}",

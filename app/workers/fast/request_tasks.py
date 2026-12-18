@@ -48,10 +48,9 @@ async def _request_task_async(request_id: str, song_id: int):
     async with await anyio.open_file(origin, "rb") as f:
         file = await f.read()
         task_log(
-            "request task sending callback{} song_id={} path={} bytes={}",
+            "request task sending callback{} song_id={} bytes={}",
             log_id_suffix(request_id),
             song_id,
-            origin,
             len(file),
         )
         await callback(
@@ -62,5 +61,5 @@ async def _request_task_async(request_id: str, song_id: int):
             key=0,
         )
 
-    task_log("request task completed{} song_id={} path={}", log_id_suffix(request_id), song_id, origin)
+    task_log("request task completed{} song_id={}", log_id_suffix(request_id), song_id)
     return True

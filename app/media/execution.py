@@ -8,6 +8,7 @@ import hmac
 import json
 import math
 import time
+from contextvars import ContextVar
 from threading import Lock
 from typing import Any
 from uuid import uuid4
@@ -20,11 +21,13 @@ from app.core.logger import log_id_suffix, logger
 from app.media.store import (
     MediaCapabilityId,
     MediaTaskRecord,
+    cache_task_record,
     get_record_by_request_id,
     normalize_stages,
     public_metadata,
     reserve_task_record,
-    store_task_record,
+    task_snapshot_by_id,
+    update_shared_task_record,
     update_task_record,
 )
 
@@ -41,6 +44,7 @@ _PROVIDER_BACKENDS: dict[str, tuple[str, str]] = {
 }
 _PROGRESS_LOCK = Lock()
 _PROGRESS_STATE = {"blocked_until": 0.0}
+_EXECUTION_ATTEMPT: ContextVar[tuple[str, str] | None] = ContextVar("media_execution_attempt", default=None)
 
 
 def reset_progress_circuit() -> None:
@@ -62,8 +66,14 @@ def register_execution(
         if existing is not None:
             return existing
         record = new_record(request_id, capability, metadata)
-        store_task_record(record)
-        return record
+        # Already-running legacy worker telemetry is observational. A shared
+        # reservation won't replace another API process's request index.
+        try:
+            persisted, _ = reserve_task_record(record)
+        except Exception:
+            cache_task_record(record)
+            return record
+        return persisted
     except Exception as exc:  # noqa: BLE001
         logger.debug(
             "media execution register failed{} error_type={}",
@@ -108,24 +118,31 @@ def reserve_execution_submission(record: MediaTaskRecord, *, arguments: dict[str
     return reserved, created
 
 
-def attach_celery_task(request_id: str, celery_task_id: str | None) -> None:
+def dispatch_is_confirmed(record: MediaTaskRecord) -> bool:
+    return (
+        record.dispatch_confirmed_at is not None
+        or record.celery_task_id is not None
+        or record.started_at is not None
+        or record.execution_observed_at is not None
+        or record.state in {"running", "succeeded"}
+        or any(stage.get("stage") != "queued" or stage.get("status") == "completed" for stage in record.stages)
+    )
+
+
+def attach_celery_task(record: MediaTaskRecord, celery_task_id: str | None) -> MediaTaskRecord | None:
+    """Persist the actual broker acknowledgement. Do not report a local-only success."""
     if not celery_task_id:
-        return
-    try:
-        record = get_record_by_request_id(request_id)
-        if record is None:
-            return
-        update_task_record(
-            record.task_id,
-            celery_task_id=str(celery_task_id),
-            updated_at=time.time(),
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.debug(
-            "media execution attach failed{} error_type={}",
-            log_id_suffix(request_id, label="request_id"),
-            type(exc).__name__,
-        )
+        return None
+    now = time.time()
+    return update_shared_task_record(
+        record.task_id,
+        guard=lambda current: current.request_id == record.request_id
+        and current.capability == record.capability
+        and current.celery_task_id in {None, str(celery_task_id)},
+        celery_task_id=str(celery_task_id),
+        dispatch_confirmed_at=now,
+        updated_at=now,
+    )
 
 
 async def execution_started(
@@ -136,13 +153,18 @@ async def execution_started(
 ) -> None:
     try:
         record = get_record_by_request_id(request_id) or register_execution(request_id, capability, metadata=metadata)
-        if record is None or record.state in _TERMINAL_STATES:
+        if record is None or record.capability != capability or record.state in _TERMINAL_STATES:
             return
         now = time.time()
+        attempt_id = uuid4().hex
+        _EXECUTION_ATTEMPT.set((request_id, attempt_id))
         update_task_record(
             record.task_id,
             state="running",
-            started_at=record.started_at or now,
+            started_at=record.started_at if record.started_at is not None else now,
+            execution_observed_at=now,
+            execution_attempt_id=attempt_id,
+            last_progress_at=now,
             updated_at=now,
         )
     except Exception as exc:  # noqa: BLE001
@@ -151,6 +173,11 @@ async def execution_started(
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
+
+
+def matches_execution_attempt(record: MediaTaskRecord) -> bool:
+    attempt = _EXECUTION_ATTEMPT.get()
+    return attempt is None or attempt[0] != record.request_id or record.execution_attempt_id in {None, attempt[1]}
 
 
 def new_stage_event(stage: str, status: str, detail: str | None) -> dict[str, Any] | None:
@@ -173,22 +200,34 @@ def record_stage(
     detail: str | None = None,
     *,
     event: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     try:  # noqa: PLW0717 - stage metadata and its exception use the same boundary
         record = get_record_by_request_id(request_id)
         event = event or new_stage_event(stage, status, detail)
-        if record is None or record.state in _TERMINAL_STATES or event is None:
-            return
+        if event is None:
+            return False
+        if record is None:
+            # Actual worker progress can still be reported to a Bot that has a
+            # legal registration, even when the shared ledger is unavailable.
+            return True
+        if record.state in _TERMINAL_STATES or not matches_execution_attempt(record):
+            return False
         changes = {"updated_at": event["at"]}
-        if stage != "queued" and status == "started":
-            changes.update(state="running", started_at=record.started_at or event["at"])
-        update_task_record(record.task_id, append_stage=event, **changes)
+        if stage != "queued":
+            changes.update(
+                state="running",
+                started_at=record.started_at if record.started_at is not None else event["at"],
+                execution_observed_at=event["at"],
+            )
+        updated = update_task_record(record.task_id, append_stage=event, guard=matches_execution_attempt, **changes)
+        return updated is not None and any(row.get("event_id") == event.get("event_id") for row in updated.stages)
     except Exception as exc:  # noqa: BLE001
         logger.debug(
             "media execution stage failed{} error_type={}",
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
+        return False
 
 
 async def report_progress(
@@ -255,8 +294,8 @@ async def execution_stage(
     event = new_stage_event(stage, status, detail)
     if event is None:
         return
-    await asyncio.to_thread(record_stage, request_id, stage, status, detail, event=event)
-    await report_progress(request_id, stage=stage, status=status, detail=detail, event=event)
+    if await asyncio.to_thread(record_stage, request_id, stage, status, detail, event=event):
+        await report_progress(request_id, stage=stage, status=status, detail=detail, event=event)
 
 
 async def emit_execution_progress(
@@ -270,11 +309,15 @@ async def emit_execution_progress(
     try:
         record = get_record_by_request_id(request_id)
         if record is not None and stage == "queued":
-            at = min(time.time(), record.started_at) if record.started_at is not None else time.time()
-            update_task_record(
+            if record.state in _TERMINAL_STATES or any(row.get("stage") == "queued" for row in record.stages):
+                return
+            at = record.dispatch_confirmed_at or time.time()
+            if record.started_at is not None:
+                at = min(at, record.started_at)
+            update_shared_task_record(
                 record.task_id,
                 append_stage={"stage": stage, "status": status, "at": at, "detail": None},
-                updated_at=time.time(),
+                updated_at=at,
             )
     except Exception as exc:  # noqa: BLE001
         logger.debug(
@@ -293,6 +336,7 @@ def execution_finished(request_id: str, *, succeeded: bool, result_metadata: dic
         now = time.time()
         update_task_record(
             record.task_id,
+            guard=matches_execution_attempt,
             state="succeeded" if succeeded else "failed",
             failure_class=None
             if succeeded
@@ -319,15 +363,26 @@ def elapsed_media_ms(start: float | None, end: float | None) -> int | None:
 def callback_execution_summary(request_id: str, *, succeeded: bool) -> dict[str, str]:
     """Return only execution facts; omit payload and raw errors."""
     try:
-        record = get_record_by_request_id(request_id)
+        record, source = task_snapshot_by_id(request_id)
     except Exception:
         return {}
-    if record is None or record.request_id != request_id or record.state != ("succeeded" if succeeded else "failed"):
+    # A process-local worker observation could be missing the real reservation
+    # and its shared ID; an actual callback still goes through without summary.
+    if source != "redis" or record is None or record.request_id != request_id:
+        return {}
+    if record.state == "timeout":
+        # A legal late worker callback may still be processed by Bot. Do not
+        # reinterpret the observation timeout as the worker's actual result.
+        return {"remote_task_id": record.task_id}
+    if record.state != ("succeeded" if succeeded else "failed"):
         return {}
     summary = {"remote_task_id": record.task_id}
     for key, value in (
         ("queue_wait_ms", elapsed_media_ms(record.submitted_at, record.started_at)),
-        ("task_runtime_ms", elapsed_media_ms(record.started_at, record.finished_at)),
+        (
+            "task_runtime_ms",
+            None if record.result_observed else elapsed_media_ms(record.started_at, record.finished_at),
+        ),
     ):
         if value is not None:
             summary[key] = str(value)

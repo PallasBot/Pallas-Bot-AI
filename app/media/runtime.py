@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
+
+from billiard.exceptions import WorkerLostError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from ulid import ULID
 
@@ -13,19 +19,27 @@ from app.core.celery import (
     resolve_celery_queue_for_task,
 )
 from app.core.config import settings
-from app.core.logger import logger
-from app.media.execution import MediaSubmissionConflictError, elapsed_media_ms, reserve_execution_submission
+from app.core.logger import logger, short_log_id
+from app.media.execution import (
+    MediaSubmissionConflictError,
+    attach_celery_task,
+    dispatch_is_confirmed,
+    elapsed_media_ms,
+    reserve_execution_submission,
+)
 from app.media.health import aggregate_media_task_runtime_health
-from app.media.services.media_task_callback import notify_sing_media_task_failed
+from app.media.models import resolve_sing_speaker
 from app.media.store import (
     MediaTaskRecord,
     clear_media_task_store,
-    get_record,
+    defer_reconciliation,
     list_task_snapshot,
+    load_task_record_from_redis,
+    media_task_ttl_sec,
     public_metadata,
     reconciliation_batch,
     task_snapshot_by_id,
-    update_task_record,
+    update_shared_task_record,
 )
 from app.schemas.media_task_api import (
     MediaCapabilityId,
@@ -41,7 +55,8 @@ from app.schemas.media_task_api import (
 )
 from app.schemas.runtime_api import RuntimeErrorBody
 
-_BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
+_TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
+_RECONCILE_LOG_STATE = {"last_at": float("-inf")}
 
 
 def clear_media_task_runtime() -> None:
@@ -108,7 +123,9 @@ def get_media_task(task_id: str) -> MediaTaskStatus | None:
     return task_status_from_record(record, data_source=source)
 
 
-def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
+def submit_media_task(
+    body: MediaTaskSubmitRequest, *, on_dispatched: Callable[[], None] | None = None
+) -> MediaTaskSubmitResponse:
     try:
         parsed_payload = parse_media_task_payload(body.capability, body.payload)
     except Exception:
@@ -137,9 +154,11 @@ def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
         backend_id=backend_id,
         submitted_at=now,
         payload=public_metadata(parsed_payload.model_dump()),
+        updated_at=now,
     )
     args = parsed_payload.model_dump()
     args["sing_length"] = args["sing_length"] or settings.sing_length
+    args["speaker"] = resolve_sing_speaker(args["speaker"])
     try:
         record, created = reserve_execution_submission(record, arguments=args)
     except MediaSubmissionConflictError:
@@ -160,68 +179,55 @@ def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
                 code="reservation_unavailable",
                 message="task reservation unavailable",
                 failure_class="internal_error",
-                retryable=True,
+                retryable=False,
             ),
         )
     if not created:
-        if record.state == "failed":
-            return failed_submit_response(record)
-        if record.celery_task_id is None and record.state not in {"running", "succeeded"}:
-            return MediaTaskSubmitResponse(
-                request_id=record.request_id,
-                result_state="failed",
-                capability=record.capability,
-                error=RuntimeErrorBody(
-                    code="dispatch_unknown",
-                    message="task reserved but dispatch not confirmed",
-                    failure_class="internal_error",
-                    retryable=False,
-                ),
-            )
-        return MediaTaskSubmitResponse(
-            request_id=record.request_id,
-            result_state="accepted",
-            capability=record.capability,
-            task_id=record.task_id,
-            provider_id=record.provider_id,
-            backend_id=record.backend_id,
-            data={"state": record.state},
-        )
+        return existing_submit_response(record)
 
     try:
         dispatch_sing_task(record, body)
     except Exception:
-        mark_task_failed(
-            record,
-            code="task_dispatch_failed",
-            message="task dispatch failed",
+        # Publishing can raise after broker acceptance. Preserve the reservation
+        # and existing task binding; never auto-send failure or republish.
+        return dispatch_unknown_response(record)
+
+    refreshed = load_task_record_from_redis(task_id)
+    if refreshed is None or not dispatch_is_confirmed(refreshed):
+        return dispatch_unknown_response(record)
+    if on_dispatched is not None:
+        on_dispatched()
+    return existing_submit_response(refreshed)
+
+
+def dispatch_unknown_response(record: MediaTaskRecord) -> MediaTaskSubmitResponse:
+    return MediaTaskSubmitResponse(
+        request_id=record.request_id,
+        result_state="failed",
+        capability=record.capability,
+        task_id=record.task_id,
+        error=RuntimeErrorBody(
+            code="dispatch_unknown",
+            message="task reserved but dispatch not confirmed",
             failure_class="internal_error",
             retryable=False,
-            notify_bot=True,
-        )
-        return failed_submit_response(record)
+        ),
+    )
 
-    refreshed = get_record(task_id)
-    if refreshed is None:
-        return MediaTaskSubmitResponse(
-            request_id=body.request_id,
-            result_state="failed",
-            capability=body.capability,
-            error=RuntimeErrorBody(
-                code="task_missing",
-                message="task record missing after dispatch",
-                retryable=False,
-                failure_class="internal_error",
-            ),
-        )
+
+def existing_submit_response(record: MediaTaskRecord) -> MediaTaskSubmitResponse:
+    if record.state in {"failed", "cancelled", "timeout"}:
+        return failed_submit_response(record)
+    if not dispatch_is_confirmed(record):
+        return dispatch_unknown_response(record)
     return MediaTaskSubmitResponse(
-        request_id=body.request_id,
+        request_id=record.request_id,
         result_state="accepted",
-        capability=body.capability,
-        task_id=refreshed.task_id,
-        provider_id=refreshed.provider_id,
-        backend_id=refreshed.backend_id,
-        data={"state": refreshed.state},
+        capability=record.capability,
+        task_id=record.task_id,
+        provider_id=record.provider_id,
+        backend_id=record.backend_id,
+        data={"state": record.state},
     )
 
 
@@ -234,78 +240,12 @@ def provider_backend_for_capability(
     raise ValueError(msg)
 
 
-def mark_task_running(record: MediaTaskRecord) -> None:
-    now = time.time()
-    update_task_record(
-        record.task_id,
-        state="running",
-        started_at=record.started_at or now,
-    )
-
-
-def mark_task_failed(
-    record: MediaTaskRecord,
-    *,
-    code: str,
-    message: str,
-    failure_class: str,
-    retryable: bool,
-    notify_bot: bool = False,
-) -> None:
-    now = time.time()
-    error = RuntimeErrorBody(
-        code=code,
-        message=message,
-        retryable=retryable,
-        failure_class=failure_class,  # type: ignore[arg-type]
-    )
-    update_task_record(
-        record.task_id,
-        state="failed",
-        finished_at=now,
-        failure_class=failure_class,
-        error=error,
-    )
-    if not notify_bot:
-        return
-    refreshed = get_record(record.task_id)
-    if refreshed is not None and refreshed.capability == "media.sing":
-        schedule_sing_failure_callback(refreshed)
-
-
-def schedule_sing_failure_callback(record: MediaTaskRecord) -> None:
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    task = loop.create_task(notify_sing_media_task_failed(record))
-    _BACKGROUND_TASKS.add(task)
-    task.add_done_callback(_BACKGROUND_TASKS.discard)
-
-
-def mark_task_succeeded(record: MediaTaskRecord, *, data: dict[str, Any] | None = None) -> None:
-    now = time.time()
-    update_task_record(
-        record.task_id,
-        state="succeeded",
-        finished_at=now,
-        data=data,
-        error=None,
-        failure_class=None,
-    )
-
-
 def failed_submit_response(record: MediaTaskRecord) -> MediaTaskSubmitResponse:
-    refreshed = get_record(record.task_id)
-    error = (
-        refreshed.error
-        if refreshed and refreshed.error
-        else RuntimeErrorBody(
-            code="task_failed",
-            message="task failed",
-            retryable=False,
-            failure_class="task_failed",
-        )
+    error = record.error or RuntimeErrorBody(
+        code="timeout" if record.state == "timeout" else "task_terminal",
+        message="existing media task is terminal",
+        retryable=False,
+        failure_class="timeout" if record.state == "timeout" else "task_failed",
     )
     return MediaTaskSubmitResponse(
         request_id=record.request_id,
@@ -314,6 +254,7 @@ def failed_submit_response(record: MediaTaskRecord) -> MediaTaskSubmitResponse:
         task_id=record.task_id,
         provider_id=record.provider_id,
         backend_id=record.backend_id,
+        data={"state": record.state},
         error=error,
     )
 
@@ -322,7 +263,11 @@ def task_status_from_record(
     record: MediaTaskRecord, *, data_source: Literal["redis", "memory"] | None = None
 ) -> MediaTaskStatus:
     queue_wait_ms = elapsed_media_ms(record.submitted_at, record.started_at)
-    task_runtime_ms = elapsed_media_ms(record.started_at, record.finished_at)
+    task_runtime_ms = (
+        elapsed_media_ms(record.started_at, record.finished_at)
+        if record.state in {"succeeded", "failed"} and not record.result_observed
+        else None
+    )
     return MediaTaskStatus(
         task_id=record.task_id,
         request_id=record.request_id,
@@ -389,69 +334,206 @@ def dispatch_sing_task(record: MediaTaskRecord, body: MediaTaskSubmitRequest) ->
     celery_result = sing_task.apply_async(
         args=(
             body.request_id,
-            parsed.speaker,
+            resolve_sing_speaker(parsed.speaker),
             parsed.song_id,
             length,
             parsed.chunk_index,
             parsed.key,
         ),
         queue=resolve_celery_queue_for_task("sing"),
+        retry=False,
+        argsrepr="(<redacted>)",
     )
-    update_task_record(record.task_id, celery_task_id=str(celery_result.id))
-    logger.info("media task {} queued sing celery={}", record.task_id, celery_result.id)
+    if attach_celery_task(record, str(celery_result.id)) is None:
+        raise RuntimeError("media task dispatch unconfirmed")
+    logger.info("media task {} queued sing celery={}", short_log_id(record.task_id), short_log_id(celery_result.id))
+
+
+def observation_timeouts() -> tuple[int, int, int, int]:
+    """Effective reservation, queue, idle and total observation budgets (seconds).
+
+    Threads do not guarantee Celery hard-limit enforcement. Include the maximum
+    supported silent inference/GPU-lock interval and grace; allow longer total
+    execution with real stages. An unusually short history TTL caps inactivity
+    deadlines so a sweep has a chance to record a terminal observation.
+    """
+    retained_budget = max(60, media_task_ttl_sec() - 120)
+    idle = settings.media_task_execution_idle_timeout_sec
+    if idle is None:
+        idle = (
+            int(
+                max(
+                    settings.celery_task_time_limit,
+                    settings.svc_inference_timeout,
+                    settings.media_subprocess_timeout,
+                    settings.gpu_lock_wait_timeout,
+                    settings.gpu_lock_max_hold,
+                )
+            )
+            + settings.media_task_observation_grace_sec
+        )
+    total = settings.media_task_execution_timeout_sec or max(idle * 2, int(settings.celery_task_time_limit))
+    return (
+        min(settings.media_task_reservation_timeout_sec, retained_budget),
+        min(settings.media_task_queue_timeout_sec, retained_budget),
+        min(idle, retained_budget),
+        total,
+    )
+
+
+def execution_start_evidence(record: MediaTaskRecord) -> float | None:
+    worker_stages = [stage["at"] for stage in record.stages if stage["stage"] != "queued"]
+    facts = [record.started_at, record.execution_observed_at, *worker_stages]
+    values = [value for value in facts if value is not None]
+    if values:
+        return min(values)
+    return record.submitted_at if record.state == "running" else None
+
+
+def observation_timeout_code(record: MediaTaskRecord, now: float) -> str | None:
+    if record.state in _TERMINAL_STATES:
+        return None
+    reserved, queued, idle, total = observation_timeouts()
+    started = execution_start_evidence(record)
+    if started is not None:
+        last = max(
+            started,
+            record.last_progress_at or started,
+            *(stage["at"] for stage in record.stages if stage["stage"] != "queued"),
+        )
+        return "execution_timeout" if now >= min(last + idle, started + total) else None
+    if dispatch_is_confirmed(record):
+        queued_at = record.dispatch_confirmed_at
+        if queued_at is None:
+            queued_at = next(
+                (stage["at"] for stage in record.stages if stage["stage"] == "queued"), record.submitted_at
+            )
+        return "queue_timeout" if now >= queued_at + queued else None
+    return "dispatch_unconfirmed_timeout" if now >= record.submitted_at + reserved else None
+
+
+def observation_evidence(record: MediaTaskRecord) -> tuple[Any, ...]:
+    return (
+        record.request_id,
+        record.capability,
+        record.state,
+        record.celery_task_id,
+        record.dispatch_confirmed_at,
+        record.started_at,
+        record.execution_observed_at,
+        record.execution_attempt_id,
+        record.last_progress_at,
+        record.stages,
+    )
+
+
+def timeout_task_if_due(record: MediaTaskRecord, *, now: float) -> None:
+    code = observation_timeout_code(record, now)
+    if code is None:
+        return
+    before = observation_evidence(record)
+    update_shared_task_record(
+        record.task_id,
+        guard=lambda current: observation_evidence(current) == before
+        and observation_timeout_code(current, now) == code,
+        state="timeout",
+        failure_class="timeout",
+        error=RuntimeErrorBody(code=code, message="media task observation timed out", failure_class="timeout"),
+        finished_at=now,
+        result_observed=True,
+    )
+
+
+def reconcile_result(record: MediaTaskRecord, state: str, result: Any, *, now: float) -> bool:
+    """Consume only known Celery result contracts. A TTS SUCCESS/None is ambiguous."""
+    before = observation_evidence(record)
+
+    def guard(current: MediaTaskRecord) -> bool:
+        return current.state not in _TERMINAL_STATES and observation_evidence(current) == before
+
+    if state == "STARTED":
+        if execution_start_evidence(record) is None:
+            # A poll can prove execution started, but cannot time the actual start.
+            update_shared_task_record(record.task_id, guard=guard, state="running", execution_observed_at=now)
+            return True
+        return False  # repeated STARTED observations are not heartbeats
+    if state == "SUCCESS" and record.capability in {"media.sing", "media.play", "media.request"}:
+        if result is True:
+            update_shared_task_record(
+                record.task_id,
+                guard=guard,
+                state="succeeded",
+                finished_at=now,
+                result_observed=True,
+                data={"celery_task_id": record.celery_task_id},
+            )
+            return True
+        if result is not False:
+            return False
+        state = "FAILURE"
+    if state == "REVOKED":
+        update_shared_task_record(record.task_id, guard=guard, state="cancelled", finished_at=now, result_observed=True)
+        return True
+    if state == "FAILURE":
+        failure_class = "worker_lost" if isinstance(result, WorkerLostError) else "task_failed"
+        update_shared_task_record(
+            record.task_id,
+            guard=guard,
+            state="failed",
+            finished_at=now,
+            failure_class=failure_class,
+            error=RuntimeErrorBody(code=failure_class, message="media task failed", failure_class="task_failed"),
+            result_observed=True,
+        )
+        return True
+    return False
+
+
+def refresh_sing_task_state(record: MediaTaskRecord, *, now: float | None = None) -> None:
+    # Refresh the shared record first; no memory snapshots authorize terminal writes.
+    current = load_task_record_from_redis(record.task_id)
+    if current is None or current.state in _TERMINAL_STATES:
+        return
+    now = time.time() if now is None else now
+    if current.celery_task_id:
+        try:
+            async_result = celery_app.AsyncResult(current.celery_task_id)
+            state = str(async_result.state or "").upper()
+            result = async_result.result if state in {"SUCCESS", "FAILURE"} else None
+        except Exception:
+            # Unknown or unavailable result is not evidence of failure.
+            pass
+        else:
+            if reconcile_result(current, state, result, now=now):
+                return
+    timeout_task_if_due(current, now=now)
+
+
+def log_reconcile_error(exc: Exception) -> None:
+    now = time.monotonic()
+    if now - _RECONCILE_LOG_STATE["last_at"] >= 60:
+        _RECONCILE_LOG_STATE["last_at"] = now
+        logger.debug("media task reconciliation unavailable: {}", type(exc).__name__)
+
+
+def reconcile_media_tasks_once() -> None:
+    lease = uuid4().hex
+    deadline = time.monotonic() + 18
+    batch = reconciliation_batch(time.time() - 60, lease=lease)
+    for i, record in enumerate(batch):
+        if time.monotonic() >= deadline:
+            defer_reconciliation(lease, [item.task_id for item in batch[i:]])
+            return
+        try:
+            refresh_sing_task_state(record)
+        except Exception as exc:
+            log_reconcile_error(exc)
 
 
 async def reconcile_media_tasks_periodically() -> None:
     while True:
         try:
-            batch = await asyncio.to_thread(reconciliation_batch, time.time() - 60)
-            for record in batch:
-                await asyncio.to_thread(refresh_sing_task_state, record)
+            await asyncio.to_thread(reconcile_media_tasks_once)
         except Exception as exc:
-            logger.debug("media task reconciliation unavailable: {}", type(exc).__name__)
+            log_reconcile_error(exc)
         await asyncio.sleep(30)
-
-
-def refresh_sing_task_state(record: MediaTaskRecord) -> None:
-    if record.state in {"succeeded", "failed", "cancelled", "timeout"}:
-        return
-    if not record.celery_task_id:
-        return
-    try:
-        async_result = celery_app.AsyncResult(record.celery_task_id)
-        state = str(async_result.state or "").upper()
-    except Exception:
-        return
-    if state == "STARTED":
-        if record.state != "running":
-            update_task_record(record.task_id, state="running")
-        return
-    if state == "SUCCESS":
-        try:
-            result_ok = async_result.result
-        except Exception:
-            return
-        if result_ok is False:
-            mark_task_failed(
-                record,
-                code="sing_task_failed",
-                message="sing task failed",
-                failure_class="task_failed",
-                retryable=False,
-            )
-            return
-        if result_ok is True:
-            mark_task_succeeded(record, data={"celery_task_id": record.celery_task_id})
-        return
-    if state == "REVOKED":
-        update_task_record(record.task_id, state="cancelled", finished_at=time.time())
-        return
-    if state == "FAILURE":
-        message = "media task failed"
-        mark_task_failed(
-            record,
-            code="media_task_failed",
-            message=message,
-            failure_class="task_failed",
-            retryable=False,
-        )

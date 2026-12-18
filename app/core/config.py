@@ -152,6 +152,13 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("media_task_ttl_sec", "MEDIA_TASK_TTL_SEC"),
     )
 
+    media_task_reservation_timeout_sec: int = Field(default=120, ge=60, le=86400)
+    media_task_queue_timeout_sec: int = Field(default=3600, ge=60, le=604800)
+    # None derives the budgets from the existing Celery/GPU/media time limits.
+    media_task_execution_idle_timeout_sec: int | None = Field(default=None, ge=60, le=604800)
+    media_task_execution_timeout_sec: int | None = Field(default=None, ge=60, le=604800)
+    media_task_observation_grace_sec: int = Field(default=120, ge=30, le=3600)
+
     celery_worker_concurrency: int = Field(
         default=3,
         ge=1,

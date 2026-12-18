@@ -13,13 +13,13 @@ gpu_locker = get_gpu_locker()
 
 
 def tts_req(text: str, media_type: str = "wav"):
-    logger.debug("tts raw text: {}", text)
+    logger.debug("tts input chars={}", len(text))
     text_lang_override = None
     translated_text = translate_for_tts(text)
     if translated_text:
         text = translated_text
         text_lang_override = "ja"
-        logger.debug("tts translated text: {}", text)
+        logger.debug("tts translated chars={}", len(text))
     elif translated_text is None:
         logger.debug("tts translation disabled or failed, use original text")
 
@@ -30,7 +30,7 @@ def tts_req(text: str, media_type: str = "wav"):
     try:
         audio_data = tts_handle(req)
     except Exception as e:
-        logger.error("tts processing failed: {}", e)
+        logger.error("tts processing failed: {}", type(e).__name__)
         return None
     return audio_data
 
@@ -61,8 +61,12 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
                 req["text_lang"] = "ja"
             # 未开启或翻译失败：保留原文与配置 text_lang（通常为 zh）
             audio_data = tts_handle(req)
-    except Exception:
-        logger.exception("tts task init or run failed{}", log_id_clause(request_id, label="request_id"))
+    except Exception as exc:
+        logger.error(
+            "tts task init or run failed{} error_type={}",
+            log_id_clause(request_id, label="request_id"),
+            type(exc).__name__,
+        )
         await execution_stage(request_id, "synthesize", "failed")
         await callback(request_id, status="failed")
         return

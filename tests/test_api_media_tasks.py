@@ -28,7 +28,7 @@ def test_get_media_task_not_found(client: TestClient) -> None:
     assert response.status_code == 404
 
 
-def test_submit_sing_task_queues_celery(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_submit_sing_task_queues_celery(client: TestClient, monkeypatch: pytest.MonkeyPatch, shared_ledger) -> None:
     monkeypatch.setattr("app.media.runtime.require_celery_task_package", lambda _alias: None)
     calls: list[tuple[str, str]] = []
 
@@ -150,7 +150,9 @@ def test_media_task_list_filters_and_paginates_with_auth(client: TestClient) -> 
     assert client.get("/api/media/tasks", headers={"Authorization": ""}).status_code == 401
 
 
-def test_same_request_reservation_brokers_only_once(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_same_request_reservation_brokers_only_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, shared_ledger
+) -> None:
     calls = []
 
     def dispatch(record, _body):
@@ -173,4 +175,4 @@ def test_same_request_reservation_brokers_only_once(client: TestClient, monkeypa
     assert calls == [first["task_id"]]
     assert conflict["result_state"] == "failed"
     assert conflict["error"]["code"] == "request_id_conflict"
-    assert client.get("/v1/media/tasks/request-unique").json()["data_source"] == "memory"
+    assert client.get("/v1/media/tasks/request-unique").json()["data_source"] == "redis"

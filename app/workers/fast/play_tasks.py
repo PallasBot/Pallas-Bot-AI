@@ -66,11 +66,9 @@ async def _play_task_async(request_id: str, speaker: str = ""):
         rand_music, source = get_random_song(speaker)
         if not rand_music:
             logger.warning(
-                "play task found no playable audio{} speaker={} splices_dir={} music_dir={}",
+                "play task found no playable audio{} speaker={}",
                 log_id_suffix(request_id, label="request_id"),
                 speaker or "<any>",
-                SONG_PATH,
-                MUSIC_PATH,
             )
             await execution_stage(request_id, "select_song", "failed")
             await callback(request_id, status="failed")
@@ -95,11 +93,10 @@ async def _play_task_async(request_id: str, speaker: str = ""):
                 key = 0
             progress_kwargs = {"song_id": song_id, "chunk_index": chunk_index, "key": key}
         logger.info(
-            "play task selected audio{} speaker={} source={} path={} progress={}",
+            "play task selected audio{} speaker={} source={} progress={}",
             log_id_suffix(request_id, label="request_id"),
             speaker or "<any>",
             source or "unknown",
-            rand_music,
             progress_kwargs or {},
         )
 
@@ -108,11 +105,10 @@ async def _play_task_async(request_id: str, speaker: str = ""):
             async with await anyio.open_file(rand_music, "rb") as f:
                 audio_content = await f.read()
         except Exception as exc:
-            logger.exception(
-                "play task failed to read audio{} path={} error={}",
+            logger.error(
+                "play task failed to read audio{} error_type={}",
                 log_id_suffix(request_id, label="request_id"),
-                rand_music,
-                exc,
+                type(exc).__name__,
             )
             await execution_stage(request_id, "load_song", "failed")
             await callback(request_id, status="failed")
@@ -120,16 +116,19 @@ async def _play_task_async(request_id: str, speaker: str = ""):
         await execution_stage(request_id, "load_song", "completed")
 
         logger.info(
-            "play task sending audio callback{} path={} bytes={} progress={}",
+            "play task sending audio callback{} bytes={} progress={}",
             log_id_suffix(request_id, label="request_id"),
-            rand_music,
             len(audio_content),
             progress_kwargs or {},
         )
         await callback(request_id, audio=audio_content, **progress_kwargs)
-        logger.info("play task completed{} path={}", log_id_suffix(request_id, label="request_id"), rand_music)
+        logger.info("play task completed{}", log_id_suffix(request_id, label="request_id"))
         return True
     except Exception as exc:
-        logger.exception("play task failed unexpectedly{} error={}", log_id_suffix(request_id, label="request_id"), exc)
+        logger.error(
+            "play task failed unexpectedly{} error_type={}",
+            log_id_suffix(request_id, label="request_id"),
+            type(exc).__name__,
+        )
         await callback(request_id, status="failed")
         return False

@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
     register_startup_fact("endpoints", ",".join(sorted(enabled_endpoints)) or "none")
     emit_startup_summary(api_version=API_VERSION, role="api")
     reconciler = None
-    if "media_tasks" in enabled_endpoints:
+    if enabled_endpoints.intersection({"media_tasks", "sing", "tts"}):
         reconciler = asyncio.create_task(reconcile_media_tasks_periodically(), name="media-reconciliation")
     try:
         yield

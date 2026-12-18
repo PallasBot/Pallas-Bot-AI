@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import math
 import re
-import time
 from dataclasses import dataclass, field
 from itertools import batched
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from redis.exceptions import WatchError
 
@@ -66,6 +69,12 @@ class MediaTaskRecord:
     stages: list[dict[str, Any]] = field(default_factory=list)
     updated_at: float = 0.0
     submission_fingerprint: str | None = None
+    dispatch_confirmed_at: float | None = None
+    execution_observed_at: float | None = None
+    execution_attempt_id: str | None = None
+    last_progress_at: float | None = None
+    # Reconciliation supplies an observation cutoff, not a measured finish.
+    result_observed: bool = False
 
 
 def media_task_ttl_sec() -> int:
@@ -140,7 +149,7 @@ def get_record(task_id: str) -> MediaTaskRecord | None:
         return _MEMORY_TASKS.get(task_id)
 
 
-def apply_task_changes(record: MediaTaskRecord, changes: dict[str, Any], stage: dict[str, Any] | None) -> None:
+def apply_task_changes(record: MediaTaskRecord, changes: dict[str, Any], stage: dict[str, Any] | None) -> bool:
     changes = dict(changes)
     if record.state in _TERMINAL_STATES:
         # Terminal execution results cannot be reopened by a late stage, queue
@@ -149,35 +158,49 @@ def apply_task_changes(record: MediaTaskRecord, changes: dict[str, Any], stage: 
         stage = None
     elif record.state == "running" and changes.get("state") in {"queued", "pending"}:
         changes.pop("state")
-    if record.callback_state == "acknowledged" and changes.get("callback_state") != "acknowledged":
+    if record.callback_state == "acknowledged":
         changes = {key: value for key, value in changes.items() if key not in _CALLBACK_FIELDS}
-    if record.started_at is not None:
-        changes.pop("started_at", None)
-    if "updated_at" in changes:
-        changes["updated_at"] = max(record.updated_at, changes["updated_at"])
+    for immutable_fact in ("started_at", "dispatch_confirmed_at", "execution_observed_at", "celery_task_id"):
+        if getattr(record, immutable_fact) is not None:
+            changes.pop(immutable_fact, None)
+    updated_at = changes.pop("updated_at", None)
+    changed = False
     if stage is not None:
         event_id = stage.get("event_id")
         last = record.stages[-1] if record.stages else None
-        if event_id:
-            duplicate = any(item.get("event_id") == event_id for item in record.stages)
-        else:
-            duplicate = last is not None and all(
-                last.get(key) == stage.get(key) for key in ("stage", "status", "detail")
-            )
-        if not duplicate:
-            record.stages = sorted([*record.stages, stage], key=lambda item: item.get("at", 0))[-100:]
+        duplicate = bool(event_id and any(item.get("event_id") == event_id for item in record.stages))
+        duplicate = duplicate or (
+            last is not None and all(last.get(key) == stage.get(key) for key in ("stage", "status", "detail"))
+        )
+        if duplicate:
+            return False
+        record.stages = sorted([*record.stages, stage], key=lambda item: item.get("at", 0))[-100:]
+        changed = True
+        if stage.get("stage") != "queued":
+            changes["last_progress_at"] = stage["at"]
+    if "last_progress_at" in changes:
+        changes["last_progress_at"] = max(record.last_progress_at or 0, changes["last_progress_at"])
     for key, value in changes.items():
-        setattr(record, key, value)
+        if getattr(record, key) != value:
+            setattr(record, key, value)
+            changed = True
+    if changed and updated_at is not None:
+        record.updated_at = max(record.updated_at, updated_at)
+    return changed
 
 
 def update_redis_task_record(
-    task_id: str, changes: dict[str, Any], append_stage: dict[str, Any] | None
+    task_id: str,
+    changes: dict[str, Any],
+    append_stage: dict[str, Any] | None,
+    *,
+    guard: Callable[[MediaTaskRecord], bool] | None = None,
 ) -> MediaTaskRecord | None:
     client = redis_client()
     for _ in range(5):
         try:
             with client.pipeline() as pipe:
-                record = apply_redis_transaction(pipe, task_id, changes, append_stage)
+                record = apply_redis_transaction(pipe, task_id, changes, append_stage, guard=guard)
             if record is not None:
                 cache_task_record(record)
             return record
@@ -188,32 +211,67 @@ def update_redis_task_record(
 
 
 def apply_redis_transaction(
-    pipe: Any, task_id: str, changes: dict[str, Any], append_stage: dict[str, Any] | None
+    pipe: Any,
+    task_id: str,
+    changes: dict[str, Any],
+    append_stage: dict[str, Any] | None,
+    *,
+    guard: Callable[[MediaTaskRecord], bool] | None = None,
 ) -> MediaTaskRecord | None:
     pipe.watch(task_key(task_id))
     record = decode_record(pipe.get(task_key(task_id)))
-    if record is None:
+    if record is None or (guard is not None and not guard(record)):
         return None
-    apply_task_changes(record, changes, append_stage)
+    # An expired reservation or changed index must not be recreated by an old worker.
+    if record.request_id:
+        index = request_task_key(record.request_id)
+        pipe.watch(index)
+        if pipe.get(index) != record.task_id:
+            return None
+    if not apply_task_changes(record, changes, append_stage):
+        return record
     pipe.multi()
     _write_record(pipe, record)
-    pipe.execute()
+    expected = [True, True] if record.request_id else [True]
+    if pipe.execute() != expected:
+        return None
     return record
 
 
 def update_task_record(
-    task_id: str, *, append_stage: dict[str, Any] | None = None, **changes: Any
+    task_id: str,
+    *,
+    append_stage: dict[str, Any] | None = None,
+    guard: Callable[[MediaTaskRecord], bool] | None = None,
+    **changes: Any,
 ) -> MediaTaskRecord | None:
     if redis_task_store_enabled():
         try:
-            return update_redis_task_record(task_id, changes, append_stage)
+            return update_redis_task_record(task_id, changes, append_stage, guard=guard)
         except Exception:
             pass
     with _TASK_LOCK:
         record = _MEMORY_TASKS.get(task_id)
-        if record is not None:
-            apply_task_changes(record, changes, append_stage)
+        if record is None or (guard is not None and not guard(record)):
+            return None
+        apply_task_changes(record, changes, append_stage)
         return record
+
+
+def update_shared_task_record(
+    task_id: str,
+    *,
+    guard: Callable[[MediaTaskRecord], bool] | None = None,
+    append_stage: dict[str, Any] | None = None,
+    **changes: Any,
+) -> MediaTaskRecord | None:
+    """Only Redis may authorize dispatch evidence or reconciliation mutations."""
+    if not redis_task_store_enabled():
+        return None
+    try:
+        return update_redis_task_record(task_id, changes, append_stage, guard=guard)
+    except Exception:
+        return None
 
 
 def list_task_snapshot() -> tuple[list[MediaTaskRecord], Literal["redis", "memory"]]:
@@ -273,6 +331,11 @@ def record_to_dict(record: MediaTaskRecord) -> dict[str, Any]:
         "stages": record.stages,
         "updated_at": record.updated_at,
         "submission_fingerprint": record.submission_fingerprint,
+        "dispatch_confirmed_at": record.dispatch_confirmed_at,
+        "execution_observed_at": record.execution_observed_at,
+        "execution_attempt_id": record.execution_attempt_id,
+        "last_progress_at": record.last_progress_at,
+        "result_observed": record.result_observed,
     }
 
 
@@ -330,6 +393,12 @@ def choice(value: Any, values: set[str]) -> str | None:
     return value if isinstance(value, str) and value in values else None
 
 
+def optional_timestamp(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
 def record_from_dict(data: dict[str, Any]) -> MediaTaskRecord | None:
     task_id = str(data.get("task_id") or "").strip()
     if not task_id:
@@ -343,7 +412,11 @@ def record_from_dict(data: dict[str, Any]) -> MediaTaskRecord | None:
     state = str(data.get("state") or "queued")
     if capability not in _MEDIA_CAPABILITIES or state not in {"pending", "queued", "running", *_TERMINAL_STATES}:
         return None
-    submitted_at = float(data.get("submitted_at") or time.time())
+    submitted_at = optional_timestamp(data.get("submitted_at"))
+    if submitted_at is None:
+        # Without a credible submission timestamp no observation deadline is
+        # meaningful. Do not synthesize a new submission on each query.
+        return None
     return MediaTaskRecord(
         task_id=task_id,
         request_id=str(data.get("request_id") or ""),
@@ -352,8 +425,8 @@ def record_from_dict(data: dict[str, Any]) -> MediaTaskRecord | None:
         provider_id=str(data.get("provider_id") or ""),
         backend_id=str(data.get("backend_id") or ""),
         submitted_at=submitted_at,
-        started_at=float(data["started_at"]) if data.get("started_at") is not None else None,
-        finished_at=float(data["finished_at"]) if data.get("finished_at") is not None else None,
+        started_at=optional_timestamp(data.get("started_at")),
+        finished_at=optional_timestamp(data.get("finished_at")),
         failure_class=str(data["failure_class"]) if data.get("failure_class") else None,
         error=error,
         data=public_metadata(data.get("data")) if isinstance(data.get("data"), dict) else None,
@@ -361,15 +434,21 @@ def record_from_dict(data: dict[str, Any]) -> MediaTaskRecord | None:
         payload=public_metadata(data.get("payload")),
         bot_callback_notified=bool(data.get("bot_callback_notified")),
         callback_state=choice(data.get("callback_state"), {"acknowledged", "rejected", "unknown"}),
-        callback_finished_at=float(data["callback_finished_at"])
-        if data.get("callback_finished_at") is not None
-        else None,
+        callback_finished_at=optional_timestamp(data.get("callback_finished_at")),
         callback_result_code=choice(data.get("callback_result_code"), {"ok", "failed", "ignored"}),
         stages=normalize_stages(data.get("stages")),
-        updated_at=float(data.get("updated_at") or submitted_at),
+        updated_at=optional_timestamp(data.get("updated_at")) or submitted_at,
         submission_fingerprint=data.get("submission_fingerprint")
         if isinstance(data.get("submission_fingerprint"), str)
         else None,
+        dispatch_confirmed_at=optional_timestamp(data.get("dispatch_confirmed_at")),
+        execution_observed_at=optional_timestamp(data.get("execution_observed_at")),
+        execution_attempt_id=data["execution_attempt_id"]
+        if isinstance(data.get("execution_attempt_id"), str)
+        and re.fullmatch(r"[a-f0-9]{32}", data["execution_attempt_id"])
+        else None,
+        last_progress_at=optional_timestamp(data.get("last_progress_at")),
+        result_observed=bool(data.get("result_observed")),
     )
 
 
@@ -391,34 +470,35 @@ def persist_task_record(record: MediaTaskRecord) -> None:
 
 
 def reserve_task_record(record: MediaTaskRecord) -> tuple[MediaTaskRecord, bool]:
-    """Reserve the request before dispatch; check and write the index atomically."""
+    """Only a confirmed, atomic shared reservation can authorize dispatch.
+
+    A connection failure or lost transaction reply is deliberately ambiguous:
+    do not create a process-local reservation or delete a possibly committed key.
+    """
     record.payload = public_metadata(record.payload)
-    if redis_task_store_enabled():
-        key = request_task_key(record.request_id)
-        for _ in range(5):
-            try:  # noqa: PLW0717 - keep the optimistic transaction together
-                with redis_client().pipeline() as pipe:
-                    pipe.watch(key)
-                    previous_id = pipe.get(key)
-                    if previous_id:
-                        previous = decode_record(pipe.get(task_key(str(previous_id))))
-                        if previous is None or previous.request_id != record.request_id:
-                            raise RuntimeError("media task reservation unavailable")
-                        return previous, False
-                    pipe.multi()
-                    _write_record(pipe, record)
-                    pipe.execute()
-                cache_task_record(record)
-                return record, True
-            except WatchError:
-                continue
-        raise RuntimeError("media task reservation busy")
-    with _TASK_LOCK:
-        for previous in _MEMORY_TASKS.values():
-            if previous.request_id == record.request_id:
-                return previous, False
-        _MEMORY_TASKS[record.task_id] = record
-        return record, True
+    if not redis_task_store_enabled():
+        raise RuntimeError("media task reservation unavailable")
+    key = request_task_key(record.request_id)
+    for _ in range(5):
+        try:  # noqa: PLW0717 - keep the optimistic transaction together
+            with redis_client().pipeline() as pipe:
+                pipe.watch(key)
+                previous_id = pipe.get(key)
+                if previous_id:
+                    previous = decode_record(pipe.get(task_key(str(previous_id))))
+                    if previous is None or previous.request_id != record.request_id:
+                        raise RuntimeError("media task reservation unavailable")
+                    return previous, False
+                pipe.multi()
+                _write_record(pipe, record)
+                result = pipe.execute()
+                if result != [True, True]:
+                    raise RuntimeError("media task reservation unavailable")
+            cache_task_record(record)
+            return record, True
+        except WatchError:
+            continue
+    raise RuntimeError("media task reservation busy")
 
 
 def get_record_by_request_id(request_id: str) -> MediaTaskRecord | None:
@@ -428,7 +508,11 @@ def get_record_by_request_id(request_id: str) -> MediaTaskRecord | None:
     if redis_task_store_enabled():
         try:
             task_id = redis_client().get(request_task_key(request_id))
-            return get_record(str(task_id)) if task_id else None
+            record = decode_record(redis_client().get(task_key(str(task_id)))) if task_id else None
+            if record is not None and record.request_id == request_id:
+                cache_task_record(record)
+                return record
+            return None
         except Exception:
             pass
     with _TASK_LOCK:
@@ -463,29 +547,78 @@ def task_snapshot_by_id(task_id: str) -> tuple[MediaTaskRecord | None, Literal["
         return record, "memory"
 
 
-def reconciliation_batch(quiet_before: float) -> list[MediaTaskRecord]:
-    """Take one Redis page under an expiring lease; never consult memory as authority."""
+_RECONCILE_LEASE = "media:reconcile:lease"
+_RECONCILE_POSITION = "media:reconcile:position"
+
+
+def reconciliation_batch(quiet_before: float, *, lease: str | None = None) -> list[MediaTaskRecord]:
+    """Take up to 16 records under the shared lease, preserving each page's tail.
+
+    The position is stored as one document; advance only after reading the page.
+    Even an empty/malformed page progresses its cursor. Each returned candidate
+    is an observation only, and a later write revalidates shared execution facts.
+    """
     if not redis_task_store_enabled():
         return []
     client = redis_client()
-    if not client.set("media:reconcile:lease", "1", nx=True, ex=25):
+    lease = lease or uuid4().hex
+    if not client.set(_RECONCILE_LEASE, lease, nx=True, ex=25):
         return []
-    cursor = int(client.get("media:reconcile:cursor") or 0)
-    next_cursor, keys = client.scan(cursor=cursor, match=f"{_KEY_PREFIX}*", count=64)
-    client.setex("media:reconcile:cursor", 600, next_cursor)
-    records = []
-    for raw in client.mget(keys) if keys else []:
+    raw_position = client.get(_RECONCILE_POSITION)
+    try:
+        position = json.loads(raw_position) if raw_position else {}
+        cursor = int(position.get("cursor") or 0)
+        keys = position.get("pending") or []
+        if not isinstance(keys, list):
+            raise ValueError("invalid reconciliation position")
+    except (TypeError, ValueError, AttributeError):
+        cursor, keys = 0, []
+    if not keys:
+        cursor, keys = client.scan(cursor=cursor, match=f"{_KEY_PREFIX}*", count=64)
+    # Bound the amount of Redis response data, even if SCAN's count is exceeded.
+    page, remaining = keys[:64], keys[64:]
+    records: list[MediaTaskRecord] = []
+    for i, raw in enumerate(client.mget(page) if page else []):
         record = decode_record(raw)
-        if (
-            record
-            and record.state not in _TERMINAL_STATES
-            and record.celery_task_id
-            and record.updated_at <= quiet_before
-        ):
+        if record is not None and record.state not in _TERMINAL_STATES and record.submitted_at <= quiet_before:
             records.append(record)
             if len(records) >= 16:
+                remaining = page[i + 1 :] + remaining
                 break
+    # Do not overwrite the next owner's cursor if this lease expired during SCAN.
+    with client.pipeline() as pipe:
+        try:
+            pipe.watch(_RECONCILE_LEASE)
+            if pipe.get(_RECONCILE_LEASE) != lease:
+                return []
+            pipe.multi()
+            pipe.setex(_RECONCILE_POSITION, 3600, json.dumps({"cursor": cursor, "pending": remaining}))
+            pipe.execute()
+        except WatchError:
+            return []
     return records
+
+
+def defer_reconciliation(lease: str, task_ids: list[str]) -> None:
+    """Preserve candidates not attempted in this bounded sweep."""
+    client = redis_client()
+    with client.pipeline() as pipe:
+        try:
+            pipe.watch(_RECONCILE_LEASE, _RECONCILE_POSITION)
+            if pipe.get(_RECONCILE_LEASE) != lease:
+                return
+            position = json.loads(pipe.get(_RECONCILE_POSITION) or "{}")
+            position["pending"] = list(
+                dict.fromkeys([
+                    *(task_key(task_id) for task_id in task_ids),
+                    *(position.get("pending") or []),
+                ])
+            )
+            pipe.multi()
+            pipe.setex(_RECONCILE_POSITION, 3600, json.dumps(position))
+            pipe.execute()
+        except WatchError:
+            return
 
 
 def load_task_record_from_redis(task_id: str) -> MediaTaskRecord | None:

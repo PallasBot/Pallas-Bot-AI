@@ -12,7 +12,7 @@ router = APIRouter(prefix="/ops", tags=["ops"], dependencies=[Depends(require_ap
 
 @router.get("/logs")
 def service_logs_endpoint(
-    kind: Literal["uvicorn", "celery", "celery-media"] = Query(default="uvicorn"),
+    kind: Literal["uvicorn", "celery", "celery-media", "celery-fast"] = Query(default="uvicorn"),
     n: int = Query(default=200, ge=1, le=2000),
 ) -> dict[str, object]:
     path = resolve_service_log_path(kind)

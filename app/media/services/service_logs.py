@@ -7,12 +7,13 @@ from typing import Literal
 
 from app.core.config import settings
 
-ServiceLogKind = Literal["uvicorn", "celery", "celery-media"]
+ServiceLogKind = Literal["uvicorn", "celery", "celery-media", "celery-fast"]
 
 LOG_KIND_FILENAMES: dict[ServiceLogKind, tuple[str, ...]] = {
     "uvicorn": ("uvicorn.log", "api.log", "app.log"),
     "celery": ("celery.log",),
     "celery-media": ("celery-media.log",),
+    "celery-fast": ("celery-fast.log",),
 }
 
 
@@ -25,14 +26,19 @@ def resolve_service_log_path(kind: ServiceLogKind) -> Path | None:
     if not names:
         return None
     base = logs_dir()
+    if base == Path("/server/logs/api") and kind in {"celery-fast", "celery-media"}:
+        worker = base.parent / kind.removeprefix("celery-") / "app.log"
+        if worker.is_file() and worker.resolve() == worker:
+            return worker
     for name in names:
         candidate = base / name
         try:
-            if candidate.is_file():
+            if candidate.is_file() and candidate.resolve().parent == base:
                 return candidate.resolve()
         except OSError:
             continue
-    return (base / names[0]).resolve()
+    fallback = base / names[0]
+    return None if fallback.is_symlink() else fallback
 
 
 def tail_log_lines(path: Path, n: int, *, max_tail_bytes: int = 256_000) -> list[str]:

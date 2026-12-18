@@ -5,6 +5,10 @@
 本仓是 Pallas-Bot 的**可选媒体后端**：唱歌、TTS 等异步任务，以及可选的遗留酒后 RWKV。  
 **通用 LLM 闲聊与工具循环在 Bot 内核**（`pallas/product/llm`），不经本仓 Chat API。
 
+## 运行日志
+
+Bot 通过受鉴权保护的 `GET /api/ops/logs?kind=celery-fast` 读取快速队列日志。源码部署读取 `logs/celery-fast.log`；媒体全栈模板中 API 使用 `/server/logs/api` 时，从同一日志卷的 `fast/app.log`、`media/app.log` 分别读取两个 Worker 的日志。未部署快速队列时返回文件缺失，不回退到其他队列。
+
 ## 为何 uvicorn + Celery
 
 | 组件 | 职责 |

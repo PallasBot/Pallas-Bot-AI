@@ -46,6 +46,10 @@ def test_ops_logs_endpoint_returns_tail(client: TestClient, tmp_path: Path, monk
     assert body["lines"] == ["b", "c"]
     assert body["error"] is None
     assert body["source"] == "ai"
+    (logs / "celery-fast.log").write_text("play\n", encoding="utf-8")
+    fast = client.get("/api/ops/logs", params={"kind": "celery-fast"})
+    assert fast.status_code == 200
+    assert fast.json()["lines"] == ["play"]
 
 
 def test_ops_logs_endpoint_missing_file(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

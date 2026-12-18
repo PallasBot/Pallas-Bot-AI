@@ -8,6 +8,7 @@
 #   ./scripts/ai_bootstrap.sh --check-only    # 仅体检，不改环境
 #   ./scripts/ai_bootstrap.sh --no-start      # 装依赖与配置，不启动服务
 #   ./scripts/ai_bootstrap.sh --bot-host HOST --bot-port PORT
+#   ./scripts/ai_bootstrap.sh --managed-config-prepared --no-start  # Bot 已准备 .env；禁止改写和启动 Redis
 #   PALLAS_GPU=1 ./scripts/ai_bootstrap.sh    # uv sync 使用 --extra gpu
 
 # 兼容（已忽略，可去掉）:
@@ -28,6 +29,8 @@ unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT UV_PROJECT UV_PROJECT_ENVIRONMENT PYTHONHOM
 
 CHECK_ONLY=0
 NO_START=0
+PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1
+MANAGED_CONFIG_PREPARED=0
 BOT_HOST="${PALLAS_BOT_HOST:-localhost}"
 BOT_PORT="${PALLAS_BOT_PORT:-8088}"
 USE_GPU="${PALLAS_GPU:-0}"
@@ -41,6 +44,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
     --no-start) NO_START=1 ;;
+    --managed-config-prepared) MANAGED_CONFIG_PREPARED=1 ;;
     --with-media)
       # 兼容旧调用：默认已是媒体栈
       ;;
@@ -76,6 +80,7 @@ read_env_key() {
 }
 
 set_env_key() {
+  [[ "$MANAGED_CONFIG_PREPARED" != "1" ]] || fail "受管配置禁止改写 .env"
   local key="$1" value="$2"
   if [[ ! -f "$ROOT/.env" ]]; then
     printf '%s=%s\n' "$key" "$value" >>"$ROOT/.env"
@@ -137,20 +142,58 @@ configure_callback() {
 
 redis_ping() {
   local url="${1:-redis://127.0.0.1:6379/0}"
-  if command -v redis-cli >/dev/null 2>&1; then
-    redis-cli -u "$url" ping 2>/dev/null | grep -q PONG && return 0
-  fi
   if command -v uv >/dev/null 2>&1 && [[ -d "$ROOT/.venv" ]]; then
     REDIS_URL="$url" uv run --no-sync python - <<'PY' 2>/dev/null
-import os, sys
+import os
 import redis
-url = os.environ["REDIS_URL"]
-client = redis.Redis.from_url(url, socket_connect_timeout=1.0, socket_timeout=1.0)
+client = redis.Redis.from_url(os.environ["REDIS_URL"], socket_connect_timeout=1.0, socket_timeout=1.0)
 client.ping()
 PY
     return $?
   fi
+  # Avoid passing authenticated Redis URLs as command line arguments.
+  if [[ "$url" != *"@"* ]] && command -v redis-cli >/dev/null 2>&1; then
+    redis-cli -u "$url" ping 2>/dev/null | grep -q PONG && return 0
+  fi
   return 1
+}
+
+verify_managed_config() {
+  [[ -f "$ROOT/.env" ]] || fail "缺少已确认的受管 .env"
+  # Parse exact dotenv and runtime settings; suppress potentially sensitive validation errors.
+  if ! uv run --no-sync python - "$BOT_HOST" "$BOT_PORT" <<'PY' >/dev/null 2>&1
+import sys
+from dotenv import dotenv_values
+from app.core.config import settings
+
+values = {str(k).lower(): v for k, v in dotenv_values(".env").items()}
+tokens = {str(values[k]).strip() for k in ("pallas_ai_api_token", "api_bearer_token") if values.get(k)}
+checks = (
+    len(tokens) == 1 and settings.api_bearer_token.strip() in tokens,
+    settings.callback_host == values.get("callback_host") == sys.argv[1],
+    settings.callback_port == int(values.get("callback_port", "")) == int(sys.argv[2]),
+    str(settings.celery_task_packages).strip().lower() == str(values.get("celery_task_packages", "")).strip().lower() == "all",
+    settings.redis_url == values.get("redis_url"),
+)
+if not all(checks):
+    sys.exit(1)
+PY
+  then
+    fail "受管配置与实际运行设置不一致，请重新检查"
+  fi
+  log "受管配置验证通过（协议 ${PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL}）"
+}
+
+verify_managed_redis() {
+  if ! uv run --no-sync python - <<'PY' >/dev/null 2>&1
+import redis
+from app.core.config import settings
+redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1.0, socket_timeout=1.0).ping()
+PY
+  then
+    fail "已配置 Redis 不可达"
+  fi
+  log "已配置 Redis 可达"
 }
 
 is_windows_host() {
@@ -167,8 +210,7 @@ docker_engine_error_looks_desktop() {
 }
 
 warn_redis_manual_fallback() {
-  local url="${1:-redis://127.0.0.1:6379/0}"
-  warn "也可不用 Docker：本机或 WSL 自备 Redis，在 .env 设置 REDIS_URL=${url}"
+  warn "也可不用 Docker：本机或 WSL 自备 Redis，在 .env 设置 REDIS_URL"
 }
 
 warn_docker_desktop_hint() {
@@ -180,11 +222,11 @@ ensure_redis() {
   local url compose_out compose_rc info_err info_rc i
   url="$(read_env_key REDIS_URL "redis://127.0.0.1:6379/0")"
   if redis_ping "$url"; then
-    log "Redis 可达: $url"
+    log "Redis 可达"
     return 0
   fi
-  if [[ "${PALLAS_SKIP_REDIS:-}" == "1" ]]; then
-    warn "Redis 不可达且 PALLAS_SKIP_REDIS=1，跳过自动拉起"
+  if [[ "$MANAGED_CONFIG_PREPARED" == "1" || "${PALLAS_SKIP_REDIS:-}" == "1" ]]; then
+    warn "Redis 不可达，已禁止自动拉起"
     return 1
   fi
   if ! command -v docker >/dev/null 2>&1; then
@@ -220,11 +262,6 @@ ensure_redis() {
   set -e
   if [[ "$compose_rc" -ne 0 ]]; then
     warn "docker compose 拉起 Redis 失败（exit ${compose_rc}）"
-    if [[ -n "$compose_out" ]]; then
-      printf '%s\n' "$compose_out" | tail -n 12 | while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ -n "$line" ]] && warn "  $line"
-      done
-    fi
     if is_windows_host || docker_engine_error_looks_desktop "$compose_out"; then
       warn_docker_desktop_hint
     fi
@@ -239,7 +276,7 @@ ensure_redis() {
     fi
     sleep 1
   done
-  warn "Redis 容器已拉起但暂不可达，请检查 REDIS_URL=${url}"
+  warn "Redis 容器已拉起但暂不可达，请检查 REDIS_URL"
   warn "可执行: docker compose -f docker-compose.4.0-ci.yml ps"
   warn_redis_manual_fallback "$url"
   return 1
@@ -249,15 +286,28 @@ sync_deps() {
   # 媒体栈：sing/tts 等需要 torch（cpu|gpu）。聊天 / 画画不依赖本仓 LLM worker。
   if [[ "$USE_GPU" == "1" ]]; then
     log "安装媒体任务依赖（sing/tts + torch GPU）..."
-    uv sync --all-groups --extra gpu
+    if [[ "$MANAGED_CONFIG_PREPARED" == "1" ]]; then
+      uv sync --locked --all-groups --extra gpu
+    else
+      uv sync --all-groups --extra gpu
+    fi
   else
     log "安装媒体任务依赖（sing/tts + torch CPU）..."
-    uv sync --all-groups --extra cpu
+    if [[ "$MANAGED_CONFIG_PREPARED" == "1" ]]; then
+      uv sync --locked --all-groups --extra cpu
+    else
+      uv sync --all-groups --extra cpu
+    fi
   fi
-  set_env_key CELERY_TASK_PACKAGES "all"
+  if [[ "$MANAGED_CONFIG_PREPARED" != "1" ]]; then
+    set_env_key CELERY_TASK_PACKAGES "all"
+  fi
   if [[ -d "$ROOT/.git" ]]; then
     log "更新 git 子模块（媒体模型路径）..."
-    git submodule update --init --recursive || warn "子模块更新失败，媒体功能可能不可用"
+    if ! git submodule update --init --recursive; then
+      [[ "$MANAGED_CONFIG_PREPARED" != "1" ]] || fail "子模块更新失败"
+      warn "子模块更新失败，媒体功能可能不可用"
+    fi
   fi
 }
 
@@ -285,7 +335,7 @@ start_services() {
   local url
   url="$(read_env_key REDIS_URL "redis://127.0.0.1:6379/0")"
   if ! redis_ping "$url"; then
-    warn "Redis 仍不可达（${url}）；media worker 依赖 Redis，启动可能失败"
+    warn "Redis 仍不可达；media worker 依赖 Redis，启动可能失败"
   fi
   log "启动媒体服务（先 API，再 media worker）..."
   # 分开启：media 失败时也不要挡住 API（Bot 连 9099 需要 API）
@@ -357,16 +407,33 @@ EOF
 
 main() {
   ensure_uv
-  ensure_env_file
-  configure_callback
 
   if [[ "$CHECK_ONLY" == "1" ]]; then
-    ensure_redis || true
+    # A check is always read-only. Never create .env or provision Redis.
+    redis_ping "$(read_env_key REDIS_URL "redis://127.0.0.1:6379/0")" || warn "Redis 不可达"
     check_ffmpeg || true
     health_check || true
     exit 0
   fi
 
+  if [[ "$MANAGED_CONFIG_PREPARED" == "1" ]]; then
+    [[ -f "$ROOT/.env" ]] || fail "缺少已确认的受管 .env"
+    sync_deps
+    verify_managed_config
+    check_ffmpeg || true
+    verify_managed_redis
+    if [[ "$NO_START" == "1" ]]; then
+      log "--no-start：跳过启停"
+      exit 0
+    fi
+    start_services || fail "部分受管服务启动失败"
+    sleep 3
+    health_check || fail "受管 API 健康检查失败"
+    exit 0
+  fi
+
+  ensure_env_file
+  configure_callback
   sync_deps
   check_ffmpeg || true
   ensure_redis || true

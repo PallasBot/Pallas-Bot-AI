@@ -159,7 +159,7 @@ url = os.environ["REDIS_URL"]
 redis.Redis.from_url(url, socket_connect_timeout=1.0, socket_timeout=1.0).ping()
 PY
     then
-      echo "[$svc] 提示: media worker 依赖 Redis（当前不可达: ${redis_url}）"
+      echo "[$svc] 提示: media worker 依赖 Redis（当前配置不可达）"
       echo "[$svc] Windows 请先打开 Docker Desktop 再跑 bootstrap，或本机/WSL 自备 Redis 并设置 REDIS_URL"
     else
       echo "[$svc] 提示: Redis 可达，但 ${wait_sec}s 内未检测到进程；可看日志末尾，或加大 PALLAS_START_WAIT_SEC"
@@ -242,24 +242,28 @@ resolve_redis_url() {
 purge_stale() {
   local redis_url
   redis_url="$(resolve_redis_url)"
-  echo "清理 Celery 遗留任务 url=$redis_url"
+  echo "清理当前配置 Redis 中的 Celery 遗留任务"
   REDIS_URL="$redis_url" uv run --no-sync python - <<'PY'
 import json
 import os
 
 import redis
 
-url = os.environ["REDIS_URL"]
-client = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=1.0, socket_timeout=2.0)
-patterns = ("celery-task-meta-*", "unacked", "unacked_index")
-deleted = {}
-for pattern in patterns:
-    keys = [pattern] if "*" not in pattern else sorted(client.keys(pattern))
-    existing = [key for key in keys if client.exists(key)]
-    deleted[pattern] = len(existing)
-    if existing:
-        client.delete(*existing)
-print(json.dumps({"redis_url": url, "deleted": deleted}, ensure_ascii=False))
+try:
+    url = os.environ["REDIS_URL"]
+    client = redis.Redis.from_url(url, decode_responses=True, socket_connect_timeout=1.0, socket_timeout=2.0)
+    patterns = ("celery-task-meta-*", "unacked", "unacked_index")
+    deleted = {}
+    for pattern in patterns:
+        keys = [pattern] if "*" not in pattern else sorted(client.keys(pattern))
+        existing = [key for key in keys if client.exists(key)]
+        deleted[pattern] = len(existing)
+        if existing:
+            client.delete(*existing)
+    print(json.dumps({"redis": "configured", "deleted": deleted}, ensure_ascii=False))
+except Exception:
+    print(json.dumps({"redis": "configured", "error": "redis_cleanup_failed"}))
+    raise SystemExit(1)
 PY
 }
 

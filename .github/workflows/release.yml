@@ -6,6 +6,9 @@ on:
       - v*
   workflow_dispatch:
     inputs:
+      bot_tag:
+        description: '联合发版时校验的 Bot 标签'
+        type: string
       version:
         description: "Release tag（如 v0.2.0）"
         required: true
@@ -17,6 +20,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   create-release:
@@ -30,17 +37,24 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify minimum Bot release
+      - name: Verify minimum Bot commit
+        id: compat
+        env:
+          BOT_TAG: ${{ inputs.bot_tag }}
         run: bash .github/check-bot-release.sh
 
       - name: Resolve version
         id: get_version
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA"
           else
-            echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            test "$GITHUB_REF" = refs/heads/main
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Verify release version
         env:
@@ -66,7 +80,15 @@ jobs:
             PREVIOUS=$(git tag -l 'v*' --sort=-version:refname | grep -Fxv "${VERSION}" | head -n1 || true)
           fi
           CHANGELOG=$(./tools/generate_release_changelog.sh "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
+          ANNOUNCE=$(awk -v v="[${VERSION#v}]" '
+            /^## / {selected=($2==v); active=0}
+            /^### / {active=selected && $2=="更新公告"; next}
+            active {print}
+          ' CHANGELOG.md)
           {
+            echo 'announcement<<EOF'
+            printf '%s\n' "${ANNOUNCE:-本版变更见下方提交明细。}"
+            echo EOF
             echo 'changelog<<EOF'
             echo "${CHANGELOG}"
             echo EOF
@@ -76,21 +98,34 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.get_version.outputs.version }}
-          name: Release ${{ steps.get_version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Pallas-Bot AI ${{ steps.get_version.outputs.version }}
           files: release-manifest.json
           prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease }}
           body: |
-            最低 Bot 版本见随附的 `release-manifest.json`。
+            > [!IMPORTANT]
+            > 请先将 Bot 更新至提交 [`${{ steps.compat.outputs.short }}`](https://github.com/PallasBot/Pallas-Bot/commit/${{ steps.compat.outputs.commit }}) 或更高版本。${{ steps.compat.outputs.version }}
 
             ## 更新内容
 
-            ${{ steps.changelog.outputs.changelog }}
+            ${{ steps.changelog.outputs.announcement }}
 
-            ## Docker
+            完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
+
+            ## 下载与部署
 
             ```bash
             docker pull ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot-ai:${{ steps.get_version.outputs.version }}
             ```
+
+            [部署说明](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/README.md) · [问题反馈](https://github.com/${{ github.repository }}/issues)
+
+            <details>
+            <summary>提交明细</summary>
+
+            ${{ steps.changelog.outputs.changelog }}
+
+            </details>
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

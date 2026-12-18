@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 ServiceLogKind = Literal["uvicorn", "celery", "celery-media", "celery-fast"]
 SPLIT_API_LOG_DIR = Path("/server/logs/api")
+LEGACY_DOCKER_LOG_DIR = Path("/server/logs")
+_API_LAUNCHER_LOGS = ("api.log", "uvicorn.log")
 
 LOG_KIND_FILENAMES: dict[ServiceLogKind, tuple[str, ...]] = {
     "uvicorn": ("uvicorn.log", "api.log", "app.log"),
@@ -130,10 +132,15 @@ def _open_log_file(path: Path) -> Iterator[BinaryIO]:
 def _candidates(kind: ServiceLogKind) -> tuple[Path, ...]:
     names = LOG_KIND_FILENAMES.get(kind, ())
     base = logs_dir()
+    if base == SPLIT_API_LOG_DIR and kind == "uvicorn":
+        return (base / "app.log",)
     if base == SPLIT_API_LOG_DIR and kind in _SPLIT_WORKERS:
         # 官方媒体全栈模板挂载同一日志卷，API/Worker 分目录；禁止回退至 API
         # 目录中残留的同名旧文件，也不以普通 api 目录名猜测相邻实例。
         return (base.parent / _SPLIT_WORKERS[kind] / "app.log",)
+    if kind == "uvicorn" and base != LEGACY_DOCKER_LOG_DIR:
+        # ctl.sh 的源码部署将 API stdout/stderr 写入 api.log。
+        names = (*_API_LAUNCHER_LOGS, "app.log")
     return tuple(base / name for name in names)
 
 
@@ -170,16 +177,27 @@ def read_service_log(kind: ServiceLogKind, n: int) -> dict[str, object]:
         # 官方分目录模式亦要求 API 自身目录安全存在。
         if logs_dir() == SPLIT_API_LOG_DIR and kind in _SPLIT_WORKERS:
             _verify_directory(logs_dir())
+        empty: dict[str, object] | None = None
         for path in paths:
+            if empty is not None and path.name not in _API_LAUNCHER_LOGS:
+                return empty
             try:
                 with _open_log_file(path) as fh:
                     lines = _tail_open_file(fh, n)
-                return {**result, "path": str(path), "lines": lines, "error": None}
+                    is_empty = os.fstat(fh.fileno()).st_size == 0
+                current = {**result, "path": str(path), "lines": lines, "error": None}
+                if kind == "uvicorn" and path.name in _API_LAUNCHER_LOGS and is_empty:
+                    if empty is None:
+                        empty = current
+                    continue
+                return current
             except FileNotFoundError:
                 continue
             except OSError:
                 result["path"] = str(path)
                 raise
+        if empty is not None:
+            return empty
     except OSError as exc:
         error = exc
     code, message = _error_code(error)
@@ -192,12 +210,21 @@ def resolve_service_log_path(kind: ServiceLogKind) -> Path | None:
     try:
         if logs_dir() == SPLIT_API_LOG_DIR and kind in _SPLIT_WORKERS:
             _verify_directory(logs_dir())
+        empty: Path | None = None
         for path in paths:
+            if empty is not None and path.name not in _API_LAUNCHER_LOGS:
+                return empty
             try:
-                with _open_log_file(path):
+                with _open_log_file(path) as fh:
+                    if kind == "uvicorn" and path.name in _API_LAUNCHER_LOGS and os.fstat(fh.fileno()).st_size == 0:
+                        if empty is None:
+                            empty = path
+                        continue
                     return path
             except FileNotFoundError:
                 continue
+        if empty is not None:
+            return empty
     except OSError:
         return None
     return paths[0] if paths else None

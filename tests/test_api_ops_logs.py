@@ -31,6 +31,35 @@ def test_resolve_service_log_path_prefers_uvicorn(tmp_path: Path, monkeypatch: p
     assert picked.name == "uvicorn.log"
 
 
+def test_api_log_selection_prefers_actual_native_launcher_and_rechecks_empty_alias(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "logs"
+    root.mkdir()
+    monkeypatch.setattr(service_logs.settings, "log_path", str(root))
+    native, legacy = root / "api.log", root / "uvicorn.log"
+    legacy.write_text("", encoding="utf-8")
+    native.write_text("", encoding="utf-8")
+    (root / "app.log").write_text("shared worker noise\n", encoding="utf-8")
+
+    def read():
+        return client.get("/v1/ops/logs", params={"kind": "uvicorn"}).json()
+
+    assert read()["path"] == str(native)
+    assert read()["lines"] == []
+    native.write_text("actual API startup\n", encoding="utf-8")
+    assert read()["lines"] == ["actual API startup"]
+    assert resolve_service_log_path("uvicorn") == native
+    legacy.write_text("old container\n", encoding="utf-8")
+    assert read()["lines"] == ["actual API startup"]
+    native.write_text("", encoding="utf-8")
+    assert read()["lines"] == ["old container"]
+    assert resolve_service_log_path("uvicorn") == legacy
+    monkeypatch.setattr(service_logs, "LEGACY_DOCKER_LOG_DIR", root)
+    native.write_text("old native\n", encoding="utf-8")
+    assert read()["lines"] == ["old container"]
+
+
 def test_tail_log_lines_reads_recent(tmp_path: Path) -> None:
     path = tmp_path / "big.log"
     path.write_text("line-1\nline-2\nline-3\n", encoding="utf-8")
@@ -124,6 +153,7 @@ def test_split_volume_uses_only_worker_directory(
     monkeypatch.setattr("app.media.services.service_logs.SPLIT_API_LOG_DIR", root / "api")
     monkeypatch.setattr("app.media.services.service_logs.settings.log_path", str(root / "api"))
     (root / "api" / "celery-fast.log").write_text("stale\n", encoding="utf-8")
+    (root / "api" / "uvicorn.log").write_text("stale API\n", encoding="utf-8")
     for kind, marker in {"uvicorn": "api", "celery-media": "media", "celery-fast": "fast"}.items():
         response = client.get("/api/ops/logs", params={"kind": kind})
         assert response.status_code == 200

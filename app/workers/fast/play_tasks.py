@@ -8,7 +8,7 @@ from app.core.celery import celery_app
 from app.core.logger import log_id_suffix, logger
 from app.media.execution import execution_stage, execution_started
 from app.media.services.callback import callback
-from app.workers.sing.cache_paths import speaker_cache_dir
+from app.media.sing_cache_paths import speaker_cache_dir
 
 SONG_PATH = "resource/sing/splices/"
 MUSIC_PATH = "resource/music/"

@@ -2083,7 +2083,7 @@ wheels = [
 
 [[package]]
 name = "pallas-bot-ai"
-version = "4.1.13"
+version = "4.1.14"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },

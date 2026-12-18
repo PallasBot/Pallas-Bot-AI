@@ -44,9 +44,9 @@
 在运行 AI 服务的环境中配置 Redis，将 `PALLAS_AI_API_TOKEN` 与 Bot 控制台「媒体服务」中的 Bearer Token 设为同一值。将 `CALLBACK_HOST` / `CALLBACK_PORT` 指向 AI 服务能访问的 Bot 地址。跨容器或跨机器时，`localhost` 只指向当前环境。
 
 > [!IMPORTANT]
-> 本文对应 `dev` 分支，稳定版可能尚未包含部分功能。部署前请按 [部署指南](docs/Deployment.md) 选择 CPU 或 GPU 环境，并在目标设备上验证实际推理。
+> 部署前请按 [部署指南](docs/Deployment.md) 选择 CPU 或 GPU 环境，并在目标设备上验证实际推理。
 
-Docker 稳定镜像 `pallasbot/pallas-bot-ai:latest` 与 `dev` 源码不是同一发布渠道；`dev` 镜像需要手动触发构建，不能保证与最新提交同步。仓库根目录的 `docker-compose.yml` 包含旧版 Bot / MongoDB 编排，不应直接作为当前 Bot 的新装全栈配置；请参考 [Bot Docker 部署指南](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker) 和 [AI 部署说明](docs/Deployment.md)，按实际环境核对网络、Redis、回调与鉴权。
+Docker 稳定镜像 `pallasbot/pallas-bot-ai:latest` 对应已发布版本；开发分支镜像需要手动触发构建，不能保证与最新提交同步。仓库根目录的 `docker-compose.yml` 包含旧版 Bot / MongoDB 编排，不应直接作为当前 Bot 的新装全栈配置；请参考 [Bot Docker 部署指南](https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker) 和 [AI 部署说明](docs/Deployment.md)，按实际环境核对网络、Redis、回调与鉴权。
 
 ## 🛠️ 管理与排障
 
@@ -77,7 +77,7 @@ curl -s http://127.0.0.1:9099/health | python3 -m json.tool
 健康检查仅说明服务能够响应，不代表模型推理或 Bot 回调已验证。控制台的能力检查可进一步检查资源与 worker；最终仍需实际提交任务并确认收到媒体结果。
 
 > [!WARNING]
-> `dev` 的 `/api` 和 `/v1` 业务接口及 AI → Bot 回调需要匹配的 Bearer Token；未配置时业务接口返回 503，回调不会匿名发送。不要将未受保护的服务端口直接暴露到公网。`/v1` 是推荐接口，`/api` 保留兼容；接口与任务状态详情见 [运行时架构](docs/architecture/runtime.md)。
+> `/api` 和 `/v1` 业务接口及 AI → Bot 回调需要匹配的 Bearer Token；未配置时业务接口返回 503，回调不会匿名发送。不要将未受保护的服务端口直接暴露到公网。`/v1` 是推荐接口，`/api` 保留兼容；接口与任务状态详情见 [运行时架构](docs/architecture/runtime.md)。
 
 ## 📖 文档与相关项目
 
@@ -96,7 +96,7 @@ curl -s http://127.0.0.1:9099/health | python3 -m json.tool
 
 欢迎参与代码、文档和问题反馈。开发环境、验证命令与分支约定见 [AGENTS.md](AGENTS.md)；媒体服务的接口与回调边界见 [运行时架构](docs/architecture/runtime.md)。
 
-[开发与部署交流群](https://qm.qq.com/q/yIiAajYwms) · [Bot 贡献指南](https://github.com/PallasBot/Pallas-Bot/blob/dev/CONTRIBUTING.md)
+[开发与部署交流群](https://qm.qq.com/q/yIiAajYwms) · [Bot 贡献指南](https://github.com/PallasBot/Pallas-Bot/blob/main/CONTRIBUTING.md)
 
 ## 📄 许可证
 

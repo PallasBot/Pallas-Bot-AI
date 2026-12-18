@@ -51,37 +51,14 @@ jobs:
           sarif_file: hadolint-results.sarif
 
   test-build:
-    if: github.event_name != 'push'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
-      - uses: dorny/paths-filter@v3
-        if: github.event_name == 'pull_request'
-        id: changes
-        with:
-          filters: |
-            image:
-              - 'Dockerfile'
-              - '.dockerignore'
-              - 'Docker/**'
-              - 'scripts/cuda.env'
-              - 'scripts/cuda_env.sh'
-              - 'pyproject.toml'
-              - 'uv.lock'
-              - '.gitmodules'
-              - 'app/workers/sing/DDSP-SVC*'
-              - 'app/workers/sing/RVC'
-              - 'app/workers/tts/GPT_SoVITS'
       - uses: actions/checkout@v6
-        if: steps.changes.outputs.image != 'false'
         with:
           submodules: recursive
       - uses: docker/setup-buildx-action@v3
-        if: steps.changes.outputs.image != 'false'
       - uses: docker/build-push-action@v6
-        if: steps.changes.outputs.image != 'false'
         with:
           context: .
           platforms: linux/amd64

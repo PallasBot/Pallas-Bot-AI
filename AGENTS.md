@@ -22,6 +22,6 @@
   docker compose config -q
   ```
 
-- 面向 `dev` 的 PR 跑以上检查、Hadolint 和 Trivy。Dockerfile、Docker 目录、`.dockerignore`、依赖、子模块或 CUDA 脚本变更会追加镜像试构建。其他变更需要验证镜像时，在 Actions 手动运行 CI，选择对应分支。
+- 面向 `dev` 的 PR 跑以上检查、Hadolint 和 Trivy，不自动试构建镜像。需要验证镜像时，在 Actions 手动运行 CI，选择对应分支。
 - 推送 `dev` 只跑 CI。发布开发镜像时在 Actions 手动运行 `Docker Build and Push`，分支选 `dev`。推送 `main` 自动发布稳定镜像。
 - 提交前检查 diff，报告实际验证结果、跳过项及原因。CPU 测试不能证明真实 GPU 推理正常；涉及推理链路时单独说明模型和设备验证情况。

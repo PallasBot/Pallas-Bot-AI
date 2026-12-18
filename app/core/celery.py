@@ -110,6 +110,15 @@ def stop_sing_cleanup_scheduler() -> None:
 celery_app.autodiscover_tasks(resolve_celery_task_packages())
 
 
+@celery_app.task(name="media.readiness_probe", bind=True, acks_late=False)
+def media_readiness_probe(self, queue: str, probe_id: str, capabilities: list[str]):
+    from app.media.readiness import worker_probe_snapshot  # noqa: PLC0415
+
+    if queue not in {"media", "fast"} or len(probe_id) != 32:
+        return {}
+    return worker_probe_snapshot(queue, probe_id, str(self.request.delivery_info.get("routing_key", "")), capabilities)
+
+
 @setup_logging.connect
 def on_celery_setup_logging(**kwargs):
     configure_stdlib_logging()

@@ -61,3 +61,14 @@ AI 的 `state=succeeded` 只表示媒体执行成功；`callback_state` 单独�
 
 - Bot 配置 `AI_SERVER_HOST` / `AI_SERVER_PORT`（或 WebUI「媒体服务」）仅用于媒体与可选 RWKV。
 - `@` 闲聊、接话辅助、工具调用由 Bot 内核 Provider 完成；`:9099` 不可达不影响默认聊天。
+
+## 媒体资产安装与无业务自检
+
+静态安装计划使用 AI checkout 的 `resource/media-assets-manifest.json`（`manifest_version=1`）；Docker 镜像使用同内容的 `app/media/assets_manifest.json`，防止资源卷遮盖清单。清单能力依赖去重，唱歌需要 sing_pallas + sing_pretrain，牛牛说仅 tts，随机播放/点歌不依赖这些压缩包。下载大小和 SHA-256 来自 [官方 Hugging Face LFS 元数据](https://huggingface.co/api/models/pallasbot/Pallas-Bot?blobs=true) 的固定修订 `82c349a5eda03b80fb0d6497331e080e7d02fc16`；下载 URL 同样固定修订。解压后大小、完整安装峰值及 Python 依赖大小尚无可靠元数据，保留 null；不得将已知压缩大小视为完整磁盘需求。下载及解压各自复查当前可用空间，保留至少 64 MiB 或估算量 5% 的余量。下载失败（包括磁盘满、源响应大小/摘要错误、非法压缩路径）不会替换旧内容。
+
+- `GET /v1/media/assets/manifest?capabilities=sing,tts`：受鉴权，只读，返回静态清单、去重后的 required_assets、当前文件是否存在、磁盘及部署方式。asset_lock_version=1 声明事务协议；safe_write 仅在本机源码目录可写、所选缺失资源具备可信摘要、长度和修订时为真。旧版客户端仍可显式手动下载；Bot 自动准备必须携带 `automatic:true`，旧端、未知完整性、远端或 Docker 不自动写。
+- `POST /v1/media/assets/download`：保留 assets/job_id/state 契约；同资产集合并发返回已有工作 ID，重叠但不同操作返回 HTTP 409 `asset_busy`。只补缺失，现有可用模型不强制覆写。CLI、Docker 启动、下载、删除、人工修复使用同一 asset ID OS 锁及事务目录。下载状态 JSON 可跨 API 进程查询；进程退出后查询标记 interrupted，明确重新检查后允许复用来源/固定修订/可信 SHA 一致且完整的压缩包；不续传不可验证的字节。未完成下载写 .part；解压至候选目录、验证实际内容后持锁切换，旧目录另存备份。目录切换涉及两次同卷重命名，若进程在两次重命名之间退出，下次持独占锁的下载/修复恢复旧目录；业务 Worker 不读取这类中间状态。跨卷不作不安全复制。
+- 新 `.extracted` 为受控 JSON 资产安装验收凭据（asset_id、revision、sha256、download_bytes、verified），只有与清单相符的压缩包验证完成后才写。老空标记不是完整性证明；状态查询不补写标记、不写文件。已有权重按实际文件检查可继续使用，不代表模型已加载成功。
+- `POST /v1/media/assets/delete`：可传 retain_capabilities 拒绝仍被其他所选能力依赖的资源；与实际模型使用互斥，成功变更返回 restart_required。Worker 对已用过的资产保留进程内代际记录，变更后拒绝使用缓存旧模型，须明确重启。旧 Worker 未升级前不具备此锁协作；不要混用新旧源码进程进行写操作。Windows 锁实现为 LockFileEx，尚需 Windows 实机验收。
+- `GET /v1/media/assets/readiness?capabilities=sing,tts,play,request` 只读，不发任务、不回调、不跑模型。显式 `POST /v1/media/assets/readiness/probe` 携带 capabilities 和可选的 Bot 已登记一次性 32 位十六进制 callback_probe_id：向选定的 media/fast 队列发布短时无业务副作用的探测任务，区分实际消费者、已注册能力、Torch CPU/CUDA 实际检查、音频工具、当前资产与音色配置。每个队列等待最多 8 秒，任务 12 秒过期；回调只访问已配置 Bot 固定路径 `/pallas/api/internal/media-probe/{id}`，Bearer 鉴权、禁止重定向、超时 3 秒、不注册/领取媒体任务、不发送 QQ。未提供挑战则不发回调、结果 unknown。探测结果 checked_at/expires_at 有效期 60 秒；模型推理未运行始终明确 unknown；点歌固定来源的可达性不代表某首歌或登录权限。播放检查本地实际可用缓存。新旧路由均在 /api 和 /v1 下。
+- 单次 API 预约/派发与 Worker 执行去重仍是不同保证。重复投递可能重复模型执行，Bot 一次性领取是 QQ 投递保护；不得用无副作用探测代替真实模型与 QQ 联调。

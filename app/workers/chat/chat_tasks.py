@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from app.core.celery import celery_app
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger
+from app.media.assets import asset_use
 from app.media.services.callback import callback
 from app.utils.gpu_locker import get_gpu_locker
 
@@ -37,12 +38,13 @@ class ChatManager:
 
 @celery_app.task(name="chat")
 def chat_task(request_id: str, session: str, text: str, token_count: int, tts: bool):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(_chat_task_async(request_id, session, text, token_count, tts))
-    finally:
-        loop.close()
+    with asset_use(["chat", "tts"] if tts else ["chat"]):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(_chat_task_async(request_id, session, text, token_count, tts))
+        finally:
+            loop.close()
 
 
 async def _chat_task_async(request_id: str, session: str, text: str, token_count: int, tts: bool):

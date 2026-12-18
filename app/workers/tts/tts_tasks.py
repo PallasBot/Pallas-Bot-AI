@@ -2,6 +2,7 @@ import asyncio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_clause, logger
+from app.media.assets import asset_use
 from app.media.execution import execution_stage, execution_started
 from app.media.models import resolve_tts_request
 from app.media.services.callback import callback
@@ -37,12 +38,13 @@ def tts_req(text: str, media_type: str = "wav"):
 
 @celery_app.task(name="tts")
 def tts_task(request_id: str, text: str, media_type: str = "wav"):
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(_tts_task_async(request_id, text, media_type))
-    finally:
-        loop.close()
+    with asset_use(["tts"]):
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            return loop.run_until_complete(_tts_task_async(request_id, text, media_type))
+        finally:
+            loop.close()
 
 
 async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):

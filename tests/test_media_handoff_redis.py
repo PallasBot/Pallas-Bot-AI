@@ -407,3 +407,67 @@ def test_duplicate_progress_never_extends_shared_ttl_or_activity(isolated_redis)
     assert len(refreshed.stages) == 1
     assert client.pttl(store.task_key(record.task_id)) <= 10_000
     assert client.pttl(store.request_task_key(record.request_id)) <= 10_000
+
+
+def test_actual_fast_worker_consumes_readiness_probe(isolated_redis, tmp_path: Path) -> None:
+    """Real Redis broker/result + actual light worker; no model, no QQ, no external music."""
+    _, url = isolated_redis
+    env = {**os.environ, "REDIS_URL": url, "CELERY_TASK_PACKAGES": "fast", "LOG_FILE_ENABLED": "false"}
+    logfile = tmp_path / "readiness-worker.log"
+    with logfile.open("w+") as log:
+        worker = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "celery",
+                "-A",
+                "app.core.celery:celery_app",
+                "worker",
+                "-P",
+                "solo",
+                "-Q",
+                "fast",
+                "-l",
+                "INFO",
+                "--without-gossip",
+                "--without-mingle",
+                "--without-heartbeat",
+            ],
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
+        try:
+            for _ in range(200):
+                assert worker.poll() is None, logfile.read_text()
+                if "startup summary:" in logfile.read_text():
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail(logfile.read_text())
+            api = r"""
+from fastapi.testclient import TestClient
+from app.http.factory import create_app
+from app.core.config import settings
+settings.api_bearer_token = 'probe-test-token'
+client = TestClient(create_app(enabled_endpoints={'media_assets'}), headers={'Authorization':'Bearer probe-test-token'})
+r = client.post('/v1/media/assets/readiness/probe', json={'capabilities':['play']})
+assert r.status_code == 200, r.text
+c = r.json()['capabilities']['play']['checks']
+assert c['queue_consumer']['status'] == 'passed', r.text
+assert c['capability_registered']['status'] == 'passed', r.text
+assert c['callback']['status'] == 'unknown', r.text
+print('REAL_QUEUE_PROBE_PASSED')
+"""
+            result = subprocess.run(
+                [sys.executable, "-c", api], env=env, capture_output=True, text=True, timeout=20, check=False
+            )
+            assert result.returncode == 0, result.stdout + result.stderr + logfile.read_text()
+            assert "REAL_QUEUE_PROBE_PASSED" in result.stdout
+        finally:
+            worker.terminate()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()

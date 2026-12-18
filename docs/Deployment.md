@@ -185,8 +185,8 @@ UVICORN_RELOAD=true uv run python -m app.run_api
 
 在 Bot WebUI「AI 配置 → 媒体 → 媒体服务 → 连接 → Bearer Token」配置，并与 AI 侧 **`PALLAS_AI_API_TOKEN`** 保持一致。
 
-- 非空时：`GET /api/ops/logs` 及推荐的 **`/v1/*`** 要求 `Authorization: Bearer <token>`。
-- 留空时：普通 API 不校验 Bearer（仅建议本机调试）。但网易云搜索 `GET /v1/ncm/search` 和歌曲详情 `GET /v1/ncm/songs/{song_id}` 始终要求已配置 Bearer；未配置时返回 HTTP 503，缺失或错误的 Bearer 返回 HTTP 401。
+- `/api` 与推荐的 **`/v1`** 业务 API（包括日志、网易云搜索和歌曲详情）均要求 `Authorization: Bearer <token>`。未配置时返回 HTTP 503，缺失或错误的 Bearer 返回 HTTP 401；`/health` 为公开的最小健康检查。
+- 日志分别通过 `kind=uvicorn`、`kind=celery-media`、`kind=celery-fast` 查询；旧 `celery` 来源兼容。源码自定义 `PALLAS_LOG_DIR` 时同步设置 `LOG_PATH`，确保读取同一实际目录；官方媒体全栈模板使用 `/server/logs/api`、`media`、`fast` 分目录的共享卷。日志缺失不回退到其他队列；目录和文件必须为真实路径，禁止链接和路径替换。
 
 ```bash
 curl -H "Authorization: Bearer 你的token" "http://127.0.0.1:9099/v1/ops/logs?kind=uvicorn&n=5"

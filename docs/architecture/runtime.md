@@ -7,7 +7,18 @@
 
 ## 运行日志
 
-Bot 通过受鉴权保护的 `GET /api/ops/logs?kind=celery-fast` 读取快速队列日志。源码部署读取 `logs/celery-fast.log`；媒体全栈模板中 API 使用 `/server/logs/api` 时，从同一日志卷的 `fast/app.log`、`media/app.log` 分别读取两个 Worker 的日志。未部署快速队列时返回文件缺失，不回退到其他队列。
+Bot 通过受鉴权保护的 `GET /v1/ops/logs`（兼容 `/api/ops/logs`）按固定 `kind` 读取日志，不接受客户端指定文件路径。默认返回 200 行，最多 2000 行，并限制尾部读取为 256000 字节；每次读取一次安全打开的文件，不因写入增长突破字节上限。
+
+| `kind` | 源码（默认 `logs/`） | 官方媒体全栈分目录共享卷（AI 侧） |
+| --- | --- | --- |
+| `uvicorn` | `uvicorn.log`、`api.log`、`app.log`（依次回退缺失文件） | `/server/logs/api/app.log`（同样按 API 文件名优先级） |
+| `celery-media` | `celery-media.log` | `/server/logs/media/app.log` |
+| `celery-fast` | `celery-fast.log` | `/server/logs/fast/app.log` |
+| `celery`（旧来源） | `celery.log` | API 配置目录内的 `celery.log`，若不存在则缺失 |
+
+官方模板 `LOG_PATH=/server/logs/api` 才允许读取同一共享卷的两个固定 Worker 子目录；普通名称为 `api` 的目录不会向上查找。旧单容器模板缺少独立 fast Worker 时，显示快速队列日志缺失；不会冒用媒体队列或 API 日志，也不回退至分目录模板中 API 目录的遗留 Worker 同名文件。源码 `ctl.sh` 输出文件为 `api.log`、`celery-media.log` 和 `celery-fast.log`；如果使用 `PALLAS_LOG_DIR` 自定义其输出目录，需同步设置 `LOG_PATH`，保证读写同一实际目录。
+
+配置应指向实际目录；不允许通过符号链接、Windows reparse point、非普通文件或被替换的目录进入日志。错误返回仍为 HTTP 200 的 `kind/path/lines/error/source` 兼容格式，新增可选 `code`：`log_missing`、`path_denied`、`log_unreadable`；`error` 使用受控说明，`path` 保留尝试的固定路径，不泄露链接目标或系统异常。空日志返回 `lines=[]` 和 `error=null`。无效来源和行数返回 HTTP 422，Bearer 鉴权未配置/错误分别返回 503/401。日志可能包含业务信息，分享前应去除凭据与个人信息。
 
 ## 为何 uvicorn + Celery
 

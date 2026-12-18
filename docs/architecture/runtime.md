@@ -72,3 +72,7 @@ AI 的 `state=succeeded` 只表示媒体执行成功；`callback_state` 单独�
 - `POST /v1/media/assets/delete`：可传 retain_capabilities 拒绝仍被其他所选能力依赖的资源；与实际模型使用互斥，成功变更返回 restart_required。Worker 对已用过的资产保留进程内代际记录，变更后拒绝使用缓存旧模型，须明确重启。旧 Worker 未升级前不具备此锁协作；不要混用新旧源码进程进行写操作。Windows 锁实现为 LockFileEx，尚需 Windows 实机验收。
 - `GET /v1/media/assets/readiness?capabilities=sing,tts,play,request` 只读，不发任务、不回调、不跑模型。显式 `POST /v1/media/assets/readiness/probe` 携带 capabilities 和可选的 Bot 已登记一次性 32 位十六进制 callback_probe_id：向选定的 media/fast 队列发布短时无业务副作用的探测任务，区分实际消费者、已注册能力、Torch CPU/CUDA 实际检查、音频工具、当前资产与音色配置。每个队列等待最多 8 秒，任务 12 秒过期；回调只访问已配置 Bot 固定路径 `/pallas/api/internal/media-probe/{id}`，Bearer 鉴权、禁止重定向、超时 3 秒、不注册/领取媒体任务、不发送 QQ。未提供挑战则不发回调、结果 unknown。探测结果 checked_at/expires_at 有效期 60 秒；模型推理未运行始终明确 unknown；点歌固定来源的可达性不代表某首歌或登录权限。播放检查本地实际可用缓存。新旧路由均在 /api 和 /v1 下。
 - 单次 API 预约/派发与 Worker 执行去重仍是不同保证。重复投递可能重复模型执行，Bot 一次性领取是 QQ 投递保护；不得用无副作用探测代替真实模型与 QQ 联调。
+
+### Bot 受管配置交接
+
+AI bootstrap 脚本声明 `PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL=1` 时，Bot 可在已确认配置事务内调用 `scripts/ai_bootstrap.sh --managed-config-prepared --no-start --bot-host HOST --bot-port PORT`。HOST/PORT 必须与已确认的有效回调配置相符（包括保留的自定义 host）。脚本不创建/修改 .env，不覆盖 CELERY_TASK_PACKAGES，不启动或接管任何 Redis；安装依赖使用锁定版本，核对实际 Pydantic 设置和已准备 dotenv 中的 Bearer、回调、任务包及显式 Redis 地址一致，再探测已有 Redis。任何不符、依赖安装失败或 Redis 不可达返回非零，诊断不含凭据。`--no-start` 不启动进程，Bot 按已确认的归属和回滚事务控制后续启停。旧脚本无此协议时不能假定不改配置；保留原手动安装行为。普通 `--check-only` 也不创建/改写 .env 或启动 Redis。该协议不是托管 Redis，不允许接管外部 Redis 或清库。

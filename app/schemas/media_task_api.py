@@ -65,6 +65,7 @@ class MediaTaskStatus(BaseModel):
     data: dict[str, Any] | None = None
     stages: list[dict[str, Any]] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    data_source: Literal["redis", "memory"] | None = None
     callback_state: Literal["acknowledged", "rejected", "unknown"] | None = None
     callback_finished_at: float | None = None
     callback_result_code: Literal["ok", "failed", "ignored"] | None = None

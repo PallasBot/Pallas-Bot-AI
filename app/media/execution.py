@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
+import json
+import math
 import time
 from threading import Lock
 from typing import Any
+from uuid import uuid4
 
 import httpx
 from ulid import ULID
@@ -15,7 +21,9 @@ from app.media.store import (
     MediaCapabilityId,
     MediaTaskRecord,
     get_record_by_request_id,
+    normalize_stages,
     public_metadata,
+    reserve_task_record,
     store_task_record,
     update_task_record,
 )
@@ -81,6 +89,25 @@ def new_record(request_id: str, capability: MediaCapabilityId, metadata: dict[st
     )
 
 
+class MediaSubmissionConflictError(ValueError):
+    """A request ID was already associated with other parameters."""
+
+
+def reserve_execution_submission(record: MediaTaskRecord, *, arguments: dict[str, Any]) -> tuple[MediaTaskRecord, bool]:
+    body = json.dumps([record.capability, arguments], ensure_ascii=False, sort_keys=True).encode()
+    token = (settings.api_bearer_token or "").strip().encode()
+    if not token:
+        raise RuntimeError("media task reservation unavailable")
+    fingerprint = hmac.new(token, body, hashlib.sha256).hexdigest()
+    record.submission_fingerprint = fingerprint
+    reserved, created = reserve_task_record(record)
+    if reserved.capability != record.capability or not hmac.compare_digest(
+        reserved.submission_fingerprint or "", fingerprint
+    ):
+        raise MediaSubmissionConflictError("request ID already associated with other media parameters")
+    return reserved, created
+
+
 def attach_celery_task(request_id: str, celery_task_id: str | None) -> None:
     if not celery_task_id:
         return
@@ -126,25 +153,36 @@ async def execution_started(
         )
 
 
-def record_stage(request_id: str, stage: str, status: str = "completed", detail: str | None = None) -> None:
-    try:
-        record = get_record_by_request_id(request_id)
-        if record is None or record.state in _TERMINAL_STATES:
-            return
-        now = time.time()
-        stage_event = {
-            "stage": str(stage)[:64],
-            "status": str(status or "completed")[:32],
-            "at": now,
-            "detail": str(detail)[:200] if detail is not None else None,
+def new_stage_event(stage: str, status: str, detail: str | None) -> dict[str, Any] | None:
+    rows = normalize_stages([
+        {
+            "stage": stage,
+            "status": status,
+            "detail": detail,
+            "at": time.time(),
+            "event_id": uuid4().hex,
         }
-        update_task_record(
-            record.task_id,
-            append_stage=stage_event,
-            updated_at=now,
-            state="running",
-            started_at=record.started_at or now,
-        )
+    ])
+    return rows[0] if rows else None
+
+
+def record_stage(
+    request_id: str,
+    stage: str,
+    status: str = "completed",
+    detail: str | None = None,
+    *,
+    event: dict[str, Any] | None = None,
+) -> None:
+    try:  # noqa: PLW0717 - stage metadata and its exception use the same boundary
+        record = get_record_by_request_id(request_id)
+        event = event or new_stage_event(stage, status, detail)
+        if record is None or record.state in _TERMINAL_STATES or event is None:
+            return
+        changes = {"updated_at": event["at"]}
+        if stage != "queued" and status == "started":
+            changes.update(state="running", started_at=record.started_at or event["at"])
+        update_task_record(record.task_id, append_stage=event, **changes)
     except Exception as exc:  # noqa: BLE001
         logger.debug(
             "media execution stage failed{} error_type={}",
@@ -159,6 +197,7 @@ async def report_progress(
     stage: str,
     status: str,
     detail: str | None = None,
+    event: dict[str, Any] | None = None,
 ) -> bool:
     token = (settings.api_bearer_token or "").strip()
     request_id = str(request_id or "").strip()
@@ -170,7 +209,14 @@ async def report_progress(
             return False
     base = f"http://{settings.callback_host}:{int(settings.callback_port)}"
     url = f"{base}{PROGRESS_PATH.format(request_id=request_id)}"
-    payload = {"stage": stage, "status": status, "detail": detail}
+    safe = event or new_stage_event(stage, status, detail)
+    if safe is None:
+        return False
+    payload = {"stage": safe["stage"], "status": safe["status"], "detail": safe["detail"]}
+    if event is not None:
+        payload.update(event_id=safe["event_id"], occurred_at=safe["at"])
+        if safe.get("failure_class"):
+            payload["failure_class"] = safe["failure_class"]
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
@@ -206,8 +252,11 @@ async def execution_stage(
     status: str = "completed",
     detail: str | None = None,
 ) -> None:
-    record_stage(request_id, stage, status, detail)
-    await report_progress(request_id, stage=stage, status=status, detail=detail)
+    event = new_stage_event(stage, status, detail)
+    if event is None:
+        return
+    await asyncio.to_thread(record_stage, request_id, stage, status, detail, event=event)
+    await report_progress(request_id, stage=stage, status=status, detail=detail, event=event)
 
 
 async def emit_execution_progress(
@@ -245,7 +294,9 @@ def execution_finished(request_id: str, *, succeeded: bool, result_metadata: dic
         update_task_record(
             record.task_id,
             state="succeeded" if succeeded else "failed",
-            failure_class=None if succeeded else "task_failed",
+            failure_class=None
+            if succeeded
+            else (record.stages[-1].get("failure_class") if record.stages else None) or "task_failed",
             finished_at=now,
             updated_at=now,
             data=public_metadata(result_metadata) if result_metadata else None,
@@ -256,6 +307,47 @@ def execution_finished(request_id: str, *, succeeded: bool, result_metadata: dic
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
+
+
+def elapsed_media_ms(start: float | None, end: float | None) -> int | None:
+    if start is None or end is None or not math.isfinite(start) or not math.isfinite(end):
+        return None
+    duration = (end - start) * 1000
+    return int(duration) if 0 <= duration <= 604_800_000 else None
+
+
+def callback_execution_summary(request_id: str, *, succeeded: bool) -> dict[str, str]:
+    """Return only execution facts; omit payload and raw errors."""
+    try:
+        record = get_record_by_request_id(request_id)
+    except Exception:
+        return {}
+    if record is None or record.request_id != request_id or record.state != ("succeeded" if succeeded else "failed"):
+        return {}
+    summary = {"remote_task_id": record.task_id}
+    for key, value in (
+        ("queue_wait_ms", elapsed_media_ms(record.submitted_at, record.started_at)),
+        ("task_runtime_ms", elapsed_media_ms(record.started_at, record.finished_at)),
+    ):
+        if value is not None:
+            summary[key] = str(value)
+    if not succeeded and record.failure_class in {
+        "timeout",
+        "connect_error",
+        "provider_unavailable",
+        "unsupported_operation",
+        "invalid_upstream_response",
+        "runtime_overloaded",
+        "rate_limited",
+        "task_failed",
+        "internal_error",
+        "download_failed",
+        "separation_failed",
+        "synthesis_failed",
+        "worker_lost",
+    }:
+        summary["failure_class"] = record.failure_class
+    return summary
 
 
 def record_callback_outcome(request_id: str, *, state: str, result_code: str | None = None) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
@@ -10,6 +11,7 @@ from app.core.startup_report import emit_startup_summary, register_startup_fact
 from app.http.middleware import APIRequestBoundaryMiddleware
 from app.http.routers import build_api_router, resolve_enabled_endpoints
 from app.http.v1_router import build_v1_router
+from app.media.runtime import reconcile_media_tasks_periodically
 from app.version import VERSION
 
 if TYPE_CHECKING:
@@ -23,8 +25,17 @@ async def lifespan(app: FastAPI):
     enabled_endpoints = set(app.state.enabled_endpoints)
     register_startup_fact("endpoints", ",".join(sorted(enabled_endpoints)) or "none")
     emit_startup_summary(api_version=API_VERSION, role="api")
-    yield
-    logger.info("AI service stopped")
+    reconciler = None
+    if "media_tasks" in enabled_endpoints:
+        reconciler = asyncio.create_task(reconcile_media_tasks_periodically(), name="media-reconciliation")
+    try:
+        yield
+    finally:
+        if reconciler is not None:
+            reconciler.cancel()
+            with suppress(asyncio.CancelledError):
+                await reconciler
+        logger.info("AI service stopped")
 
 
 def create_app(*, enabled_endpoints: Iterable[str] | None = None) -> FastAPI:

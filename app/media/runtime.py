@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, Literal
 
 from ulid import ULID
 
@@ -14,16 +14,17 @@ from app.core.celery import (
 )
 from app.core.config import settings
 from app.core.logger import logger
+from app.media.execution import MediaSubmissionConflictError, elapsed_media_ms, reserve_execution_submission
 from app.media.health import aggregate_media_task_runtime_health
 from app.media.services.media_task_callback import notify_sing_media_task_failed
 from app.media.store import (
     MediaTaskRecord,
     clear_media_task_store,
     get_record,
-    get_record_by_request_id,
     list_task_snapshot,
     public_metadata,
-    store_task_record,
+    reconciliation_batch,
+    task_snapshot_by_id,
     update_task_record,
 )
 from app.schemas.media_task_api import (
@@ -101,14 +102,10 @@ def media_task_runtime_status() -> MediaTaskRuntimeStatus:
 
 
 def get_media_task(task_id: str) -> MediaTaskStatus | None:
-    record = get_record(task_id) or get_record_by_request_id(task_id)
+    record, source = task_snapshot_by_id(task_id)
     if record is None:
         return None
-    refresh_sing_task_state(record)
-    refreshed = get_record(record.task_id)
-    if refreshed is None:
-        return None
-    return task_status_from_record(refreshed)
+    return task_status_from_record(record, data_source=source)
 
 
 def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
@@ -141,7 +138,55 @@ def submit_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
         submitted_at=now,
         payload=public_metadata(parsed_payload.model_dump()),
     )
-    store_task_record(record)
+    args = parsed_payload.model_dump()
+    args["sing_length"] = args["sing_length"] or settings.sing_length
+    try:
+        record, created = reserve_execution_submission(record, arguments=args)
+    except MediaSubmissionConflictError:
+        return MediaTaskSubmitResponse(
+            request_id=body.request_id,
+            result_state="failed",
+            capability=body.capability,
+            error=RuntimeErrorBody(
+                code="request_id_conflict", message="request ID conflict", failure_class="invalid_upstream_response"
+            ),
+        )
+    except Exception:
+        return MediaTaskSubmitResponse(
+            request_id=body.request_id,
+            result_state="failed",
+            capability=body.capability,
+            error=RuntimeErrorBody(
+                code="reservation_unavailable",
+                message="task reservation unavailable",
+                failure_class="internal_error",
+                retryable=True,
+            ),
+        )
+    if not created:
+        if record.state == "failed":
+            return failed_submit_response(record)
+        if record.celery_task_id is None and record.state not in {"running", "succeeded"}:
+            return MediaTaskSubmitResponse(
+                request_id=record.request_id,
+                result_state="failed",
+                capability=record.capability,
+                error=RuntimeErrorBody(
+                    code="dispatch_unknown",
+                    message="task reserved but dispatch not confirmed",
+                    failure_class="internal_error",
+                    retryable=False,
+                ),
+            )
+        return MediaTaskSubmitResponse(
+            request_id=record.request_id,
+            result_state="accepted",
+            capability=record.capability,
+            task_id=record.task_id,
+            provider_id=record.provider_id,
+            backend_id=record.backend_id,
+            data={"state": record.state},
+        )
 
     try:
         dispatch_sing_task(record, body)
@@ -273,13 +318,11 @@ def failed_submit_response(record: MediaTaskRecord) -> MediaTaskSubmitResponse:
     )
 
 
-def task_status_from_record(record: MediaTaskRecord) -> MediaTaskStatus:
-    queue_wait_ms = None
-    task_runtime_ms = None
-    if record.started_at is not None:
-        queue_wait_ms = int(max(0.0, (record.started_at - record.submitted_at) * 1000))
-    if record.started_at is not None and record.finished_at is not None:
-        task_runtime_ms = int(max(0.0, (record.finished_at - record.started_at) * 1000))
+def task_status_from_record(
+    record: MediaTaskRecord, *, data_source: Literal["redis", "memory"] | None = None
+) -> MediaTaskStatus:
+    queue_wait_ms = elapsed_media_ms(record.submitted_at, record.started_at)
+    task_runtime_ms = elapsed_media_ms(record.started_at, record.finished_at)
     return MediaTaskStatus(
         task_id=record.task_id,
         request_id=record.request_id,
@@ -297,6 +340,7 @@ def task_status_from_record(record: MediaTaskRecord) -> MediaTaskStatus:
         data=record.data,
         stages=record.stages,
         metadata=public_metadata(record.payload),
+        data_source=data_source,
         callback_state=record.callback_state,  # type: ignore[arg-type]
         callback_finished_at=record.callback_finished_at,
         callback_result_code=record.callback_result_code,  # type: ignore[arg-type]
@@ -324,7 +368,7 @@ def list_media_tasks(
         and (submitted_before is None or record.submitted_at <= submitted_before)
     ]
     scoped.sort(key=lambda record: (record.submitted_at, record.task_id), reverse=True)
-    items = [task_status_from_record(record) for record in scoped[offset : offset + limit]]
+    items = [task_status_from_record(record, data_source=data_source) for record in scoped[offset : offset + limit]]
     return MediaTaskListResponse(
         total=len(scoped),
         count=len(items),
@@ -357,6 +401,17 @@ def dispatch_sing_task(record: MediaTaskRecord, body: MediaTaskSubmitRequest) ->
     logger.info("media task {} queued sing celery={}", record.task_id, celery_result.id)
 
 
+async def reconcile_media_tasks_periodically() -> None:
+    while True:
+        try:
+            batch = await asyncio.to_thread(reconciliation_batch, time.time() - 60)
+            for record in batch:
+                await asyncio.to_thread(refresh_sing_task_state, record)
+        except Exception as exc:
+            logger.debug("media task reconciliation unavailable: {}", type(exc).__name__)
+        await asyncio.sleep(30)
+
+
 def refresh_sing_task_state(record: MediaTaskRecord) -> None:
     if record.state in {"succeeded", "failed", "cancelled", "timeout"}:
         return
@@ -367,11 +422,9 @@ def refresh_sing_task_state(record: MediaTaskRecord) -> None:
         state = str(async_result.state or "").upper()
     except Exception:
         return
-    if state in {"PENDING", "RECEIVED"}:
-        update_task_record(record.task_id, state="queued")
-        return
-    if state in {"STARTED", "RETRY"}:
-        update_task_record(record.task_id, state="running")
+    if state == "STARTED":
+        if record.state != "running":
+            update_task_record(record.task_id, state="running")
         return
     if state == "SUCCESS":
         try:

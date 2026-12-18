@@ -1,13 +1,17 @@
+import asyncio
+
 from fastapi import HTTPException
 
 from app.core.celery import require_celery_task_package, resolve_celery_queue_for_task
 from app.core.config import settings
 from app.core.logger import log_id_clause, logger, short_log_id
 from app.media.execution import (
+    MediaSubmissionConflictError,
     attach_celery_task,
     emit_execution_progress,
     execution_finished,
-    register_execution,
+    new_record,
+    reserve_execution_submission,
 )
 from app.media.models import resolve_sing_speaker
 
@@ -17,6 +21,24 @@ def ensure_sing_worker() -> None:
         require_celery_task_package("sing")
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
+
+
+async def reserve_direct(request_id, capability, metadata, *, arguments=None):
+    try:
+        record, created = await asyncio.to_thread(
+            reserve_execution_submission,
+            new_record(request_id, capability, metadata),
+            arguments=metadata if arguments is None else arguments,
+        )
+        if not created and record.celery_task_id is None and record.state not in {"running", "succeeded"}:
+            raise HTTPException(status_code=503, detail="media task dispatch unconfirmed")
+        return record, created
+    except HTTPException:
+        raise
+    except MediaSubmissionConflictError as exc:
+        raise HTTPException(status_code=409, detail="media request ID conflict") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="media task reservation unavailable") from exc
 
 
 async def sing(
@@ -32,10 +54,10 @@ async def sing(
     ensure_sing_worker()
     resolved = resolve_sing_speaker(speaker)
     length = sing_length if sing_length is not None and sing_length > 0 else settings.sing_length
-    register_execution(
+    record, created = await reserve_direct(
         request_id,
         "media.sing",
-        metadata={
+        {
             "speaker": resolved,
             "song_id": song_id,
             "key": key,
@@ -43,6 +65,8 @@ async def sing(
             "sing_length": length,
         },
     )
+    if not created:
+        return record.celery_task_id or record.task_id
     try:
         task = sing_task.apply_async(
             args=(request_id, resolved, song_id, length, chunk_index, key),
@@ -68,7 +92,9 @@ async def play(request_id: str, speaker: str = ""):
 
     ensure_sing_worker()
     resolved = resolve_sing_speaker(speaker) if (speaker or "").strip() else (speaker or "")
-    register_execution(request_id, "media.play", metadata={"speaker": resolved or None})
+    _, created = await reserve_direct(request_id, "media.play", {"speaker": resolved or None})
+    if not created:
+        return request_id
     try:
         task = play_task.apply_async(
             args=(request_id, resolved),
@@ -92,7 +118,9 @@ async def download(request_id: str, song_id: int):
     from app.workers.fast import request_task
 
     ensure_sing_worker()
-    register_execution(request_id, "media.request", metadata={"song_id": song_id})
+    record, created = await reserve_direct(request_id, "media.request", {"song_id": song_id})
+    if not created:
+        return record.celery_task_id or record.task_id
     try:
         task = request_task.apply_async(
             args=(request_id, song_id),

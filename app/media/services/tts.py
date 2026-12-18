@@ -3,13 +3,15 @@ from app.media.execution import (
     attach_celery_task,
     emit_execution_progress,
     execution_finished,
-    register_execution,
 )
+from app.media.services.sing import reserve_direct
 from app.workers.tts import tts_task
 
 
 async def tts(request_id: str, text: str):
-    register_execution(request_id, "media.tts", metadata={"text_chars": len(text)})
+    record, created = await reserve_direct(request_id, "media.tts", {"text_chars": len(text)}, arguments={"text": text})
+    if not created:
+        return record.celery_task_id or record.task_id
     try:
         task = tts_task.delay(request_id, text)
     except Exception:

@@ -148,3 +148,29 @@ def test_media_task_list_filters_and_paginates_with_auth(client: TestClient) -> 
     assert selected.json()["items"][0]["task_id"] == "tts-b"
     assert client.get("/v1/media/tasks", params={"limit": 201}).status_code == 422
     assert client.get("/api/media/tasks", headers={"Authorization": ""}).status_code == 401
+
+
+def test_same_request_reservation_brokers_only_once(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def dispatch(record, _body):
+        calls.append(record.task_id)
+        update_task_record(record.task_id, celery_task_id="celery-one")
+
+    monkeypatch.setattr("app.media.runtime.dispatch_sing_task", dispatch)
+    payload = {
+        "request_id": "request-unique",
+        "capability": "media.sing",
+        "caller": {"bot_id": 1, "plugin": "sing"},
+        "payload": {"speaker": "pallas", "song_id": 123},
+    }
+    first = client.post("/v1/media/tasks", json=payload).json()
+    second = client.post("/api/media/tasks", json=payload).json()
+    payload["payload"]["song_id"] = 456
+    conflict = client.post("/v1/media/tasks", json=payload).json()
+    assert first["result_state"] == second["result_state"] == "accepted"
+    assert first["task_id"] == second["task_id"]
+    assert calls == [first["task_id"]]
+    assert conflict["result_state"] == "failed"
+    assert conflict["error"]["code"] == "request_id_conflict"
+    assert client.get("/v1/media/tasks/request-unique").json()["data_source"] == "memory"

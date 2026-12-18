@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import time
 from dataclasses import dataclass, field
 from itertools import batched
@@ -63,6 +65,7 @@ class MediaTaskRecord:
     callback_result_code: str | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
     updated_at: float = 0.0
+    submission_fingerprint: str | None = None
 
 
 def media_task_ttl_sec() -> int:
@@ -153,7 +156,16 @@ def apply_task_changes(record: MediaTaskRecord, changes: dict[str, Any], stage: 
     if "updated_at" in changes:
         changes["updated_at"] = max(record.updated_at, changes["updated_at"])
     if stage is not None:
-        record.stages = sorted([*record.stages, stage], key=lambda item: item.get("at", 0))[-100:]
+        event_id = stage.get("event_id")
+        last = record.stages[-1] if record.stages else None
+        if event_id:
+            duplicate = any(item.get("event_id") == event_id for item in record.stages)
+        else:
+            duplicate = last is not None and all(
+                last.get(key) == stage.get(key) for key in ("stage", "status", "detail")
+            )
+        if not duplicate:
+            record.stages = sorted([*record.stages, stage], key=lambda item: item.get("at", 0))[-100:]
     for key, value in changes.items():
         setattr(record, key, value)
 
@@ -260,7 +272,28 @@ def record_to_dict(record: MediaTaskRecord) -> dict[str, Any]:
         "callback_result_code": record.callback_result_code,
         "stages": record.stages,
         "updated_at": record.updated_at,
+        "submission_fingerprint": record.submission_fingerprint,
     }
+
+
+MEDIA_STAGES = frozenset({
+    "queued",
+    "cache_hit",
+    "select_song",
+    "download",
+    "slice",
+    "separate",
+    "svc",
+    "mix",
+    "splice",
+    "synthesize",
+    "load_song",
+})
+STAGE_FAILURE_CLASSES = {
+    "download": "download_failed",
+    "separate": "separation_failed",
+    "synthesize": "synthesis_failed",
+}
 
 
 def normalize_stages(raw: Any) -> list[dict[str, Any]]:
@@ -271,15 +304,25 @@ def normalize_stages(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         stage = str(item.get("stage") or item.get("name") or "").strip()
-        if not stage:
+        status = str(item.get("status") or "completed").strip()
+        if stage not in MEDIA_STAGES or status not in {"started", "completed", "failed"}:
+            continue
+        try:
+            at = float(item.get("at") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(at) or at < 0:
             continue
         detail = item.get("detail")
-        stages.append({
-            "stage": stage[:64],
-            "status": str(item.get("status") or "completed").strip()[:32] or "completed",
-            "at": float(item.get("at") or 0.0),
-            "detail": str(detail)[:200] if detail is not None else None,
-        })
+        safe_detail = stage == "cache_hit" and isinstance(detail, str) and detail in {"full", "chunk", "mix"}
+        row = {"stage": stage, "status": status, "at": at, "detail": detail if safe_detail else None}
+        event_id = item.get("event_id")
+        if isinstance(event_id, str) and re.fullmatch(r"[A-Za-z0-9:_-]{1,96}", event_id):
+            row["event_id"] = event_id
+        failure_class = STAGE_FAILURE_CLASSES.get(stage)
+        if status == "failed" and failure_class is not None:
+            row["failure_class"] = failure_class
+        stages.append(row)
     return stages[-100:]
 
 
@@ -324,6 +367,9 @@ def record_from_dict(data: dict[str, Any]) -> MediaTaskRecord | None:
         callback_result_code=choice(data.get("callback_result_code"), {"ok", "failed", "ignored"}),
         stages=normalize_stages(data.get("stages")),
         updated_at=float(data.get("updated_at") or submitted_at),
+        submission_fingerprint=data.get("submission_fingerprint")
+        if isinstance(data.get("submission_fingerprint"), str)
+        else None,
     )
 
 
@@ -344,6 +390,37 @@ def persist_task_record(record: MediaTaskRecord) -> None:
         return
 
 
+def reserve_task_record(record: MediaTaskRecord) -> tuple[MediaTaskRecord, bool]:
+    """Reserve the request before dispatch; check and write the index atomically."""
+    record.payload = public_metadata(record.payload)
+    if redis_task_store_enabled():
+        key = request_task_key(record.request_id)
+        for _ in range(5):
+            try:  # noqa: PLW0717 - keep the optimistic transaction together
+                with redis_client().pipeline() as pipe:
+                    pipe.watch(key)
+                    previous_id = pipe.get(key)
+                    if previous_id:
+                        previous = decode_record(pipe.get(task_key(str(previous_id))))
+                        if previous is None or previous.request_id != record.request_id:
+                            raise RuntimeError("media task reservation unavailable")
+                        return previous, False
+                    pipe.multi()
+                    _write_record(pipe, record)
+                    pipe.execute()
+                cache_task_record(record)
+                return record, True
+            except WatchError:
+                continue
+        raise RuntimeError("media task reservation busy")
+    with _TASK_LOCK:
+        for previous in _MEMORY_TASKS.values():
+            if previous.request_id == record.request_id:
+                return previous, False
+        _MEMORY_TASKS[record.task_id] = record
+        return record, True
+
+
 def get_record_by_request_id(request_id: str) -> MediaTaskRecord | None:
     request_id = str(request_id or "").strip()
     if not request_id:
@@ -359,6 +436,56 @@ def get_record_by_request_id(request_id: str) -> MediaTaskRecord | None:
             if record.request_id == request_id:
                 return record
     return None
+
+
+def _redis_snapshot_by_id(task_id: str) -> MediaTaskRecord | None:
+    client = redis_client()
+    record = decode_record(client.get(task_key(task_id)))
+    if record is None:
+        linked_id = client.get(request_task_key(task_id))
+        linked = decode_record(client.get(task_key(str(linked_id)))) if linked_id else None
+        record = linked if linked is not None and linked.request_id == task_id else None
+    if record is not None:
+        cache_task_record(record)
+    return record
+
+
+def task_snapshot_by_id(task_id: str) -> tuple[MediaTaskRecord | None, Literal["redis", "memory"]]:
+    if redis_task_store_enabled():
+        try:
+            return _redis_snapshot_by_id(task_id), "redis"
+        except Exception:
+            pass
+    with _TASK_LOCK:
+        record = _MEMORY_TASKS.get(task_id)
+        if record is None:
+            record = next((item for item in _MEMORY_TASKS.values() if item.request_id == task_id), None)
+        return record, "memory"
+
+
+def reconciliation_batch(quiet_before: float) -> list[MediaTaskRecord]:
+    """Take one Redis page under an expiring lease; never consult memory as authority."""
+    if not redis_task_store_enabled():
+        return []
+    client = redis_client()
+    if not client.set("media:reconcile:lease", "1", nx=True, ex=25):
+        return []
+    cursor = int(client.get("media:reconcile:cursor") or 0)
+    next_cursor, keys = client.scan(cursor=cursor, match=f"{_KEY_PREFIX}*", count=64)
+    client.setex("media:reconcile:cursor", 600, next_cursor)
+    records = []
+    for raw in client.mget(keys) if keys else []:
+        record = decode_record(raw)
+        if (
+            record
+            and record.state not in _TERMINAL_STATES
+            and record.celery_task_id
+            and record.updated_at <= quiet_before
+        ):
+            records.append(record)
+            if len(records) >= 16:
+                break
+    return records
 
 
 def load_task_record_from_redis(task_id: str) -> MediaTaskRecord | None:

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from app.media.execution import execution_started, register_execution
+from app.media.execution import elapsed_media_ms, execution_started, register_execution
 from app.media.services import callback as callback_mod
-from app.media.store import get_record_by_request_id, record_to_dict
+from app.media.store import MediaTaskRecord, get_record_by_request_id, record_to_dict, store_task_record
 
 
 def test_should_retry_callback_skips_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -40,11 +40,11 @@ def test_should_retry_callback_skips_4xx() -> None:
     assert callback_mod.should_retry_callback(err) is False
 
 
-def test_should_retry_callback_allows_5xx() -> None:
+def test_should_retry_callback_skips_ambiguous_5xx() -> None:
     request = httpx.Request("POST", "http://localhost/callback/x")
     response = httpx.Response(502, request=request)
     err = httpx.HTTPStatusError("bad", request=request, response=response)
-    assert callback_mod.should_retry_callback(err) is True
+    assert callback_mod.should_retry_callback(err) is False
 
 
 def test_resolve_callback_timeout_respects_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,3 +225,33 @@ def test_callback_read_timeout_marks_unknown_not_media_failure(monkeypatch: pyte
     assert record is not None
     assert record.state == "succeeded"
     assert record.callback_state == "unknown"
+
+
+def test_media_callback_adds_safe_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    store_task_record(
+        MediaTaskRecord(
+            task_id="media-1",
+            request_id="req-summary",
+            capability="media.tts",
+            state="failed",
+            provider_id="tts-worker",
+            backend_id="tts-local",
+            submitted_at=10.0,
+            started_at=12.0,
+            finished_at=72.0,
+            failure_class="provider_unavailable",
+            payload={"text": "secret"},
+        )
+    )
+    send = AsyncMock(return_value={"message": "failed"})
+    monkeypatch.setattr(callback_mod, "send_callback", send)
+    asyncio.run(callback_mod.callback("req-summary", status="failed"))
+    assert send.await_args.args[1] == {
+        "status": "failed",
+        "remote_task_id": "media-1",
+        "queue_wait_ms": "2000",
+        "task_runtime_ms": "60000",
+        "failure_class": "provider_unavailable",
+    }
+    assert elapsed_media_ms(5.0, 4.0) is None
+    assert elapsed_media_ms(5.0, float("inf")) is None

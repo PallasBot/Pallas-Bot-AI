@@ -148,6 +148,26 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Resolve CUDA and image tags
+        id: image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot-ai
+          VERSION: ${{ needs.create-release.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          source scripts/cuda.env
+          {
+            echo "cuda=$CUDA_VERSION"
+            echo "cuda_tag=$CUDA_IMAGE_TAG"
+            echo 'tags<<EOF'
+            echo "$IMAGE:$VERSION"
+            if [[ "$PRERELEASE" != true ]]; then
+              echo "$IMAGE:latest"
+              echo "$IMAGE:cuda$CUDA_VERSION-latest"
+            fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -163,8 +183,9 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot-ai:${{ needs.create-release.outputs.version }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot-ai:latest
+          tags: ${{ steps.image.outputs.tags }}
+          build-args: |
+            CUDA_VERSION=${{ steps.image.outputs.cuda }}
+            CUDA_IMAGE_TAG=${{ steps.image.outputs.cuda_tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

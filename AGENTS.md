@@ -23,5 +23,5 @@
   ```
 
 - 面向 `dev` 的 PR 跑以上检查、Hadolint 和 Trivy，不自动试构建镜像。需要验证镜像时，在 Actions 手动运行 CI，选择对应分支。
-- 推送 `dev` 只跑 CI。发布开发镜像时在 Actions 手动运行 `Docker Build and Push`，分支选 `dev`。推送 `main` 自动发布稳定镜像。
+- 推送 `dev` 或 `main` 不发布镜像。开发镜像仅在 Actions 手动运行 `Docker Build and Push`，分支选 `dev`。稳定镜像仅由正式 Release 发布，预发布只推版本标签。
 - 提交前检查 diff，报告实际验证结果、跳过项及原因。CPU 测试不能证明真实 GPU 推理正常；涉及推理链路时单独说明模型和设备验证情况。

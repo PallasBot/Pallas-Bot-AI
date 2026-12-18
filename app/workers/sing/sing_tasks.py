@@ -7,6 +7,7 @@ from asyncer import asyncify
 from app.core.celery import celery_app
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger, task_log
+from app.media.assets import asset_use
 from app.media.execution import execution_stage, execution_started
 from app.media.services.callback import callback
 from app.media.services.ncm_loader import download
@@ -93,7 +94,8 @@ def run_celery_async(coro):
 
 @celery_app.task(name="sing")
 def sing_task(request_id: str, speaker: str, song_id: int, sing_length: int, chunk_index: int, key: int):
-    return run_celery_async(_sing_task_async(request_id, speaker, song_id, sing_length, chunk_index, key))
+    with asset_use(["sing_pallas", "sing_pretrain"]):
+        return run_celery_async(_sing_task_async(request_id, speaker, song_id, sing_length, chunk_index, key))
 
 
 async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_length: int, chunk_index: int, key: int):

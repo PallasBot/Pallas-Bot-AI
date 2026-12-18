@@ -33,6 +33,7 @@ include = ["app*", "pyncm_async*"]
 
 [tool.setuptools.package-data]
 pyncm_async = ["LICENSE", "UPSTREAM.md", "LICENSES/*.txt"]
+"app.media" = ["assets_manifest.json"]
 
 [project.optional-dependencies]
 # TorchAudio 2.11 uses the stable ABI and supports PyTorch 2.13.

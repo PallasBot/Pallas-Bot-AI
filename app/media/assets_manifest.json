@@ -1,0 +1,93 @@
+{
+  "manifest_version": 1,
+  "revision": "2026-12-18.1",
+  "capabilities": {
+    "chat": [
+      "chat"
+    ],
+    "sing": [
+      "sing_pallas",
+      "sing_pretrain"
+    ],
+    "tts": [
+      "tts"
+    ],
+    "play": [],
+    "request": []
+  },
+  "assets": {
+    "chat": {
+      "download_bytes": 2415717572,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "sha256": "29cce2f340f2e83abc983b4ccc99870470972262c2a527800059ce6c899d0968",
+      "marker": "resource/chat/models/.extracted",
+      "storage_path": "resource/chat/models",
+      "staging_path": "resource/.asset-operations",
+      "revision": "82c349a5eda03b80fb0d6497331e080e7d02fc16",
+      "source_path": "chat/models/models.zip",
+      "source": "huggingface.co/pallasbot/Pallas-Bot",
+      "automatic_download_allowed": true
+    },
+    "sing_pallas": {
+      "download_bytes": 260312159,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "sha256": "d310230db1ce01c0ab4660baea5ea8ae13a9030b0841293f6c3da034bd997d39",
+      "marker": "resource/sing/models/pallas/.extracted",
+      "storage_path": "resource/sing/models/pallas",
+      "staging_path": "resource/.asset-operations",
+      "revision": "82c349a5eda03b80fb0d6497331e080e7d02fc16",
+      "source_path": "sing/models/pallas/pallas.zip",
+      "source": "huggingface.co/pallasbot/Pallas-Bot",
+      "automatic_download_allowed": true
+    },
+    "sing_pretrain": {
+      "download_bytes": 622060541,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "sha256": "088a7dd27709f666f34f438353edc7de4f627144b7c3e351bc750ed4b41e22fb",
+      "marker": "resource/sing/models/pretrain/.extracted",
+      "storage_path": "resource/sing/models/pretrain",
+      "staging_path": "resource/.asset-operations",
+      "revision": "82c349a5eda03b80fb0d6497331e080e7d02fc16",
+      "source_path": "sing/models/pretrain/pretrain.zip",
+      "source": "huggingface.co/pallasbot/Pallas-Bot",
+      "automatic_download_allowed": true
+    },
+    "tts": {
+      "download_bytes": 2618494120,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "sha256": "f00d77d09ad017259703e271af0573907121025eee764c2fe840a1f52458199d",
+      "marker": "resource/tts/.extracted",
+      "storage_path": "resource/tts",
+      "staging_path": "resource/.asset-operations",
+      "revision": "82c349a5eda03b80fb0d6497331e080e7d02fc16",
+      "source_path": "tts/tts.zip",
+      "source": "huggingface.co/pallasbot/Pallas-Bot",
+      "automatic_download_allowed": true
+    }
+  },
+  "runtime": {
+    "cpu": {
+      "download_bytes": null,
+      "installed_bytes": null,
+      "required_disk_bytes": null
+    },
+    "gpu": {
+      "download_bytes": null,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "cuda_driver_api_min": 13000,
+      "torch_build": "cu130"
+    },
+    "gpu-cu126": {
+      "download_bytes": null,
+      "installed_bytes": null,
+      "required_disk_bytes": null,
+      "cuda_driver_api_min": 12060,
+      "torch_build": "cu126"
+    }
+  }
+}

@@ -191,3 +191,6 @@ config/providers.toml
 /pretrain
 docs/superpowers/
 .worktrees/
+
+# media asset transaction data and operation locks
+/resource/.asset-operations/

@@ -2,7 +2,8 @@ name: Docker Build and Push
 
 on:
   push:
-    branches: [main, dev, dev-v2]
+    branches: [main]
+  workflow_dispatch:
 
 env:
   REGISTRY: docker.io
@@ -10,6 +11,7 @@ env:
 
 jobs:
   build-and-push:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
 
     steps:
@@ -62,9 +64,9 @@ jobs:
         images: ${{ env.IMAGE_NAME }}
         tags: |
           type=raw,value=latest,enable=${{ github.ref_name == 'main' }}
-          type=raw,value=dev,enable=${{ github.ref_name == 'dev' || github.ref_name == 'dev-v2' }}
+          type=raw,value=dev,enable=${{ github.ref_name == 'dev' }}
           type=raw,value=cuda${{ steps.cuda.outputs.version }}-latest,enable=${{ github.ref_name == 'main' }}
-          type=raw,value=cuda${{ steps.cuda.outputs.version }}-dev,enable=${{ github.ref_name == 'dev' || github.ref_name == 'dev-v2' }}
+          type=raw,value=cuda${{ steps.cuda.outputs.version }}-dev,enable=${{ github.ref_name == 'dev' }}
         labels: |
           org.opencontainers.image.title=Pallas Bot AI
           org.opencontainers.image.description=Media backend with TTS and singing capabilities
@@ -102,4 +104,4 @@ jobs:
         echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
         echo '```' >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
-        echo "拉取: \`docker pull ${{ env.IMAGE_NAME }}:latest\`" >> $GITHUB_STEP_SUMMARY
+          echo "拉取: \`docker pull ${{ env.IMAGE_NAME }}:${{ github.ref_name == 'dev' && 'dev' || 'latest' }}\`" >> $GITHUB_STEP_SUMMARY

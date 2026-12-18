@@ -153,8 +153,8 @@ def test_concurrent_worker_stage_merge_retries_from_latest_redis_record(monkeypa
     prior = {"stage": "download", "status": "completed", "at": 3}
     record.stages = [prior]
     second = json.dumps(record_to_dict(record))
-    pipe.get.side_effect = [first, second]
-    pipe.execute.side_effect = [WatchError(), []]
+    pipe.get.side_effect = [first, "test-merge", second, "test-merge"]
+    pipe.execute.side_effect = [WatchError(), [True, True]]
 
     # Another worker won the first write. The retried transaction must append
     # our stage to the winner's persisted history, not overwrite that history.
@@ -166,7 +166,7 @@ def test_concurrent_worker_stage_merge_retries_from_latest_redis_record(monkeypa
         stage,
     ]
     assert pipe.execute.call_count == 2
-    assert pipe.watch.call_count == 2
+    assert pipe.watch.call_count == 4
 
 
 def test_terminal_record_does_not_reopen_and_ack_is_not_overwritten() -> None:

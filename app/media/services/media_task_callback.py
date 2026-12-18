@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from app.core.logger import log_id_suffix, logger
-from app.media.execution import record_callback_outcome
+from app.media.execution import callback_execution_summary, record_callback_outcome
 from app.media.services.callback import CALLBACK_URL, send_callback
 
 if TYPE_CHECKING:
@@ -20,7 +21,8 @@ async def notify_sing_media_task_failed(record: MediaTaskRecord) -> None:
         return
     callback_url = f"{CALLBACK_URL}/{request_id}"
     try:
-        result = await send_callback(callback_url, {"status": "failed"})
+        summary = await asyncio.to_thread(callback_execution_summary, request_id, succeeded=False)
+        result = await send_callback(callback_url, {"status": "failed", **summary})
     except Exception as exc:
         record_callback_outcome(request_id, state="unknown")
         logger.warning(

@@ -112,7 +112,7 @@ def test_report_progress_posts_stage_payload_with_bearer(monkeypatch: pytest.Mon
     assert captured == [
         {
             "url": "http://127.0.0.1:8088/pallas/api/internal/media-tasks/req-progress/progress",
-            "json": {"stage": "separate", "status": "started", "detail": "chunk"},
+            "json": {"stage": "separate", "status": "started", "detail": None},
             "headers": {"Authorization": "Bearer secret-token"},
             "timeout": 2.0,
         }

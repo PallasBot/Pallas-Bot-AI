@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
@@ -27,8 +28,14 @@ router = APIRouter()
 
 @router.post("/media/tasks", response_model=MediaTaskSubmitResponse)
 async def post_media_task(body: MediaTaskSubmitRequest) -> MediaTaskSubmitResponse:
-    response = submit_media_task(body)
-    if response.result_state == "accepted":
+    dispatched = False
+
+    def on_dispatched() -> None:
+        nonlocal dispatched
+        dispatched = True
+
+    response = await asyncio.to_thread(submit_media_task, body, on_dispatched=on_dispatched)
+    if dispatched:
         await emit_execution_progress(body.request_id, "queued", "completed")
     return response
 

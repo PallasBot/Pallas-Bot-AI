@@ -26,7 +26,7 @@ SING_ROOT = Path("resource/sing")
 def archive_legacy_cache_task(stage: str, speaker: str, source: str) -> None:
     archived = archive_legacy_cache(stage, speaker, Path(source), root=SING_ROOT)
     if archived is None:
-        logger.debug("sing legacy cache archive skipped: stage={} speaker={} source={}", stage, speaker, source)
+        logger.debug("sing legacy cache archive skipped: stage={} speaker={}", stage, speaker)
 
 
 def find_stage_cache(stage: str, speaker: str, filename: str) -> Path | None:
@@ -114,9 +114,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
         for cache_path in find_stage_matches("splices", speaker, f"{song_id}_*_{key}key_{speaker}.mp3"):
             if cache_path.name.startswith(f"{song_id}_full_"):
                 task_log(
-                    "sing task hit full cache{} path={} song_id={} key={} speaker={}",
+                    "sing task hit full cache{} song_id={} key={} speaker={}",
                     log_id_suffix(request_id),
-                    cache_path,
                     song_id,
                     key,
                     speaker,
@@ -125,18 +124,16 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
                 async with await anyio.open_file(cache_path, "rb") as f:
                     file = await f.read()
                     task_log(
-                        "sing task sending cached full callback{} path={} bytes={}",
+                        "sing task sending cached full callback{} bytes={}",
                         log_id_suffix(request_id),
-                        cache_path,
                         len(file),
                     )
                     await sing_audio_callback(request_id, file, song_id, 0, key)
                 return True
             elif cache_path.name.startswith(f"{song_id}_spliced"):
                 task_log(
-                    "sing task hit spliced cache{} path={} song_id={} key={} speaker={}",
+                    "sing task hit spliced cache{} song_id={} key={} speaker={}",
                     log_id_suffix(request_id),
-                    cache_path,
                     song_id,
                     key,
                     speaker,
@@ -146,9 +143,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
                     file = await f.read()
                 cached_chunk = spliced_chunk_index(cache_path)
                 task_log(
-                    "sing task sending cached chunk callback{} path={} bytes={} cached_chunk={}",
+                    "sing task sending cached chunk callback{} bytes={} cached_chunk={}",
                     log_id_suffix(request_id),
-                    cache_path,
                     len(file),
                     cached_chunk,
                 )
@@ -161,9 +157,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
         cache_path = find_stage_cache("mix", speaker, f"{song_id}_chunk{chunk_index}_{key}key_{speaker}.mp3")
         if cache_path is not None:
             task_log(
-                "sing task hit mix cache{} path={} song_id={} chunk_index={} key={} speaker={}",
+                "sing task hit mix cache{} song_id={} chunk_index={} key={} speaker={}",
                 log_id_suffix(request_id),
-                cache_path,
                 song_id,
                 chunk_index,
                 key,
@@ -182,9 +177,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
             async with await anyio.open_file(cache_path, "rb") as f:
                 file = await f.read()
             task_log(
-                "sing task sending cached mix callback{} path={} bytes={}",
+                "sing task sending cached mix callback{} bytes={}",
                 log_id_suffix(request_id),
-                cache_path,
                 len(file),
             )
             await sing_audio_callback(request_id, file, song_id, chunk_index, key)
@@ -200,10 +194,10 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "download", "completed")
-    task_log("sing task download completed{} song_id={} path={}", log_id_suffix(request_id), song_id, origin)
+    task_log("sing task download completed{} song_id={}", log_id_suffix(request_id), song_id)
 
     # 音频切片
-    task_log("sing task slicing audio{} origin={} size_ms={}", log_id_suffix(request_id), origin, sing_length * 1000)
+    task_log("sing task slicing audio{} size_ms={}", log_id_suffix(request_id), sing_length * 1000)
     await execution_stage(request_id, "slice", "started")
     slices_list = await asyncify(slice_audio)(origin, SING_ROOT / "slices", song_id, size_ms=sing_length * 1000)
     if not slices_list or chunk_index >= len(slices_list):
@@ -231,25 +225,23 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
 
     chunk = slices_list[chunk_index]
     task_log(
-        "sing task selected chunk{} song_id={} chunk_index={} total_chunks={} path={}",
+        "sing task selected chunk{} song_id={} chunk_index={} total_chunks={}",
         log_id_suffix(request_id),
         song_id,
         chunk_index,
         len(slices_list),
-        chunk,
     )
 
     # 人声分离
-    task_log("sing task separating vocals{} chunk={} key={}", log_id_suffix(request_id), chunk, key)
+    task_log("sing task separating vocals{} key={}", log_id_suffix(request_id), key)
     await execution_stage(request_id, "separate", "started")
     separated = await asyncify(separate)(chunk, SING_ROOT, locker=gpu_locker, key=key)
     if not separated:
         logger.error(
-            "sing task separate failed{} song_id={} chunk_index={} chunk={} key={}",
+            "sing task separate failed{} song_id={} chunk_index={} key={}",
             log_id_suffix(request_id),
             song_id,
             chunk_index,
-            chunk,
             key,
         )
         await execution_stage(request_id, "separate", "failed")
@@ -258,18 +250,12 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
     await execution_stage(request_id, "separate", "completed")
 
     vocals, no_vocals = separated
-    task_log(
-        "sing task separate completed{} vocals={} no_vocals={}",
-        log_id_suffix(request_id),
-        vocals,
-        no_vocals,
-    )
+    task_log("sing task separate completed{}", log_id_suffix(request_id))
 
     # 音色转换（SVC）
     task_log(
-        "sing task running svc{} vocals={} speaker={} key={}",
+        "sing task running svc{} speaker={} key={}",
         log_id_suffix(request_id),
-        vocals,
         speaker,
         key,
     )
@@ -283,11 +269,10 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
     )
     if not svc:
         logger.error(
-            "sing task svc failed{} song_id={} chunk_index={} vocals={} speaker={} key={}",
+            "sing task svc failed{} song_id={} chunk_index={} speaker={} key={}",
             log_id_suffix(request_id),
             song_id,
             chunk_index,
-            vocals,
             speaker,
             key,
         )
@@ -295,38 +280,30 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "svc", "completed")
-    task_log("sing task svc completed{} output={}", log_id_suffix(request_id), svc)
+    task_log("sing task svc completed{}", log_id_suffix(request_id))
 
     # 混合人声和伴奏
-    task_log(
-        "sing task mixing audio{} svc={} no_vocals={} vocals={}",
-        log_id_suffix(request_id),
-        svc,
-        no_vocals,
-        vocals,
-    )
+    task_log("sing task mixing audio{}", log_id_suffix(request_id))
     await execution_stage(request_id, "mix", "started")
     result = await asyncify(mix)(svc, no_vocals, vocals, speaker_cache_dir("mix", speaker, root=SING_ROOT), svc.stem)
     if not result:
         logger.error(
-            "sing task mix failed{} song_id={} chunk_index={} svc={}",
+            "sing task mix failed{} song_id={} chunk_index={}",
             log_id_suffix(request_id),
             song_id,
             chunk_index,
-            svc,
         )
         await execution_stage(request_id, "mix", "failed")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "mix", "completed")
-    task_log("sing task mix completed{} result={}", log_id_suffix(request_id), result)
+    task_log("sing task mix completed{}", log_id_suffix(request_id))
 
     # 混音后合并混音结果
     finished = chunk_index == len(slices_list) - 1
     task_log(
-        "sing task splicing result{} result={} finished={} chunk_index={}",
+        "sing task splicing result{} finished={} chunk_index={}",
         log_id_suffix(request_id),
-        result,
         finished,
         chunk_index,
     )
@@ -344,9 +321,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
     async with await anyio.open_file(result, "rb") as f:
         file = await f.read()
     task_log(
-        "sing task sending callback{} result={} bytes={} song_id={} chunk_index={} key={}",
+        "sing task sending callback{} bytes={} song_id={} chunk_index={} key={}",
         log_id_suffix(request_id),
-        result,
         len(file),
         song_id,
         chunk_index,

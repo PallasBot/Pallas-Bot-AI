@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.http import routers
 from app.http.factory import create_app
+from app.media.execution import attach_celery_task
 
 
 @pytest.fixture
@@ -34,9 +35,11 @@ def test_v1_media_tasks_requires_bearer_when_token_set(client: TestClient, monke
     assert response.status_code == 401
 
 
-def test_v1_media_tasks_accepts_bearer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_v1_media_tasks_accepts_bearer(client: TestClient, monkeypatch: pytest.MonkeyPatch, shared_ledger) -> None:
     monkeypatch.setattr("app.http.deps.api_auth.settings.api_bearer_token", "secret-token")
-    monkeypatch.setattr("app.media.runtime.dispatch_sing_task", lambda record, body: None)
+    monkeypatch.setattr(
+        "app.media.runtime.dispatch_sing_task", lambda record, body: attach_celery_task(record, "celery-ok")
+    )
     monkeypatch.setattr("app.media.runtime.require_celery_task_package", lambda _alias: None)
     response = client.post(
         "/v1/media/tasks",

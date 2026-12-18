@@ -1,8 +1,10 @@
+import asyncio
+
 import httpx
 
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger, task_log
-from app.media.execution import execution_finished, record_callback_outcome
+from app.media.execution import callback_execution_summary, execution_finished, record_callback_outcome
 from app.utils.retry import async_retry
 
 CALLBACK_URL = f"http://{settings.callback_host}:{settings.callback_port}/callback"
@@ -15,7 +17,7 @@ def should_retry_callback(exc: BaseException) -> bool:
     if isinstance(exc, httpx.ReadTimeout):
         logger.warning("callback ReadTimeout, skip retry to avoid duplicate delivery")
         return False
-    return not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code >= 500
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
 
 
 def resolve_callback_timeout(*, use_file_timeout: bool) -> int:
@@ -67,7 +69,8 @@ async def callback(
 ):
     callback_url = f"{CALLBACK_URL}/{request_id}"
     if status in {"success", "failed"}:
-        execution_finished(
+        await asyncio.to_thread(
+            execution_finished,
             request_id,
             succeeded=status == "success",
             result_metadata={
@@ -79,6 +82,8 @@ async def callback(
         )
 
     data = {"status": status}
+    if status in {"success", "failed"}:
+        data.update(await asyncio.to_thread(callback_execution_summary, request_id, succeeded=status == "success"))
     task_log(
         (
             "preparing bot callback{} status={} has_text={} has_audio={} song_id={} chunk_index={} "
@@ -105,12 +110,13 @@ async def callback(
                 result_code=result.get("message") if isinstance(result, dict) else None,
             )
             task_log(
-                "bot callback completed{} status=failed result={}",
+                "bot callback completed{} status=failed",
                 log_id_suffix(request_id, label="request_id"),
-                result,
             )
         except httpx.HTTPStatusError as err:
-            record_callback_outcome(request_id, state="rejected")
+            record_callback_outcome(
+                request_id, state="rejected" if 400 <= err.response.status_code < 500 else "unknown"
+            )
             logger.warning(
                 "bot callback failed{} http={}",
                 log_id_suffix(request_id, label="request_id"),
@@ -151,7 +157,7 @@ async def callback(
         else:
             result = await send_callback(callback_url, data, use_file_timeout=False)
     except httpx.HTTPStatusError as err:
-        record_callback_outcome(request_id, state="rejected")
+        record_callback_outcome(request_id, state="rejected" if 400 <= err.response.status_code < 500 else "unknown")
         logger.warning(
             "bot callback failed{} http={}",
             log_id_suffix(request_id, label="request_id"),
@@ -172,8 +178,7 @@ async def callback(
             result_code=result.get("message") if isinstance(result, dict) else None,
         )
         task_log(
-            "bot callback completed{} status={} result={}",
+            "bot callback completed{} status={}",
             log_id_suffix(request_id, label="request_id"),
             status,
-            result,
         )

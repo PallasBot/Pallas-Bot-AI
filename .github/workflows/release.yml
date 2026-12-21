@@ -80,14 +80,15 @@ jobs:
             PREVIOUS=$(git tag -l 'v*' --sort=-version:refname | grep -Fxv "${VERSION}" | head -n1 || true)
           fi
           CHANGELOG=$(./tools/generate_release_changelog.sh "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
-          ANNOUNCE=$(awk -v v="[${VERSION#v}]" '
-            /^## / {selected=($2==v); active=0}
-            /^### / {active=selected && $2=="更新公告"; next}
-            active {print}
-          ' CHANGELOG.md)
+          NOTES="release-notes/${VERSION}.md"
+          if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
+            echo "::error::Missing or empty release notes: $NOTES"
+            exit 1
+          fi
+          ANNOUNCE=$(cat "$NOTES")
           {
             echo 'announcement<<EOF'
-            printf '%s\n' "${ANNOUNCE:-本版变更见下方提交明细。}"
+            printf '%s\n' "${ANNOUNCE}"
             echo EOF
             echo 'changelog<<EOF'
             echo "${CHANGELOG}"

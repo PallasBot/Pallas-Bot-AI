@@ -71,6 +71,10 @@ jobs:
           org.opencontainers.image.description=Media backend with TTS and singing capabilities
           org.opencontainers.image.vendor=Pallas Bot Team
 
+    - name: Start CUDA image timer
+      id: timer
+      run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+
     - name: Build and push CUDA image
       id: build
       uses: docker/build-push-action@v5
@@ -81,12 +85,24 @@ jobs:
         push: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
-        cache-from: type=gha,scope=cuda
-        cache-to: type=gha,mode=max,scope=cuda
+        # Reuse existing image layers and transitional legacy GHA cache, but
+        # do not export CUDA builder intermediates to a second cache store.
+        cache-from: |
+          type=registry,ref=${{ env.IMAGE_NAME }}:cuda${{ steps.cuda.outputs.version }}-dev
+          type=registry,ref=${{ env.IMAGE_NAME }}:cuda${{ steps.cuda.outputs.version }}-latest
+          type=gha,scope=cuda
+        cache-to: type=inline
         build-args: |
           BUILDKIT_INLINE_CACHE=1
           CUDA_VERSION=${{ steps.cuda.outputs.version }}
           CUDA_IMAGE_TAG=${{ steps.cuda.outputs.image_tag }}
+
+    - name: Report CUDA image timing
+      if: always() && steps.timer.outputs.started != ''
+      env:
+        STARTED: ${{ steps.timer.outputs.started }}
+      run: |
+        echo "CUDA build, publish and inline cache: $(( $(date +%s) - STARTED ))s" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Clean up build cache
       if: always()

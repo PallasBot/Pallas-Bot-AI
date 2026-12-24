@@ -178,6 +178,10 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Start CUDA image timer
+        id: timer
+        run: echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - name: Build and push tagged image
         uses: docker/build-push-action@v5
         with:
@@ -188,5 +192,16 @@ jobs:
           build-args: |
             CUDA_VERSION=${{ steps.image.outputs.cuda }}
             CUDA_IMAGE_TAG=${{ steps.image.outputs.cuda_tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Inline cache is attached to the already-published image; retain
+          # the previous stable channel and legacy GHA cache as restore sources.
+          cache-from: |
+            type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/pallas-bot-ai:cuda${{ steps.image.outputs.cuda }}-latest
+            type=gha,scope=buildkit
+          cache-to: type=inline
+
+      - name: Report CUDA image timing
+        if: always() && steps.timer.outputs.started != ''
+        env:
+          STARTED: ${{ steps.timer.outputs.started }}
+        run: |
+          echo "CUDA build, publish and inline cache: $(( $(date +%s) - STARTED ))s" >> "$GITHUB_STEP_SUMMARY"

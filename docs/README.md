@@ -17,5 +17,6 @@
 | 文档 | 说明 |
 | --- | --- |
 | [architecture/runtime.md](architecture/runtime.md) | uvicorn + Celery 运行时与 API 边界 |
+| [ci-performance.md](ci-performance.md) | CI 缓存策略、性能基线与镜像验收 |
 
 架构目录总览：[architecture/README.md](architecture/README.md)。

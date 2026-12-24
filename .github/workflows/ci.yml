@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [dev]
   workflow_dispatch:
+    inputs:
+      docker_cache_mode:
+        description: "手动 CUDA 构建验收的缓存导出策略（不发布镜像）"
+        type: choice
+        options: [none, gha-min, gha-max]
+        default: none
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
@@ -22,11 +28,43 @@ jobs:
         with:
           submodules: recursive
       - uses: astral-sh/setup-uv@v8.1.0
+        id: uv
         with:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group dev --group sing --group tts --extra cpu
+          cache-local-path: ${{ runner.temp }}/setup-uv-cache
+          save-cache: false
+      - name: Install locked CPU dependencies
+        env:
+          UV_CACHE_HIT: ${{ steps.uv.outputs.cache-hit }}
+        run: |
+          started=$(date +%s)
+          uv sync --locked --group dev --group sing --group tts --extra cpu
+          elapsed=$(( $(date +%s) - started ))
+          echo "CPU dependency sync: ${elapsed}s (uv cache hit: ${UV_CACHE_HIT:-unknown})" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UV_CACHE_HIT" == true && "$elapsed" -gt 30 ]]; then
+            echo "::warning::Warm CPU dependency sync exceeded advisory 30s budget (${elapsed}s)"
+          elif [[ "$UV_CACHE_HIT" != true && "$elapsed" -gt 150 ]]; then
+            echo "::warning::Cold CPU dependency sync exceeded advisory 150s budget (${elapsed}s)"
+          fi
+      # Save compiled wheels after successful locked resolution, not after a
+      # cancellable test run; PR-specific writes cannot evict shared caches.
+      - name: Prune uv cache for persistence
+        id: prune
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') &&
+          steps.uv.outputs.cache-hit != 'true' && steps.uv.outputs.cache-key != ''
+        continue-on-error: true
+        run: uv cache prune --ci --force
+      - name: Save shared uv cache
+        if: steps.prune.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.UV_CACHE_DIR }}
+          key: ${{ steps.uv.outputs.cache-key }}
       - run: uv run --no-sync ruff check app tests
       - run: uv run --no-sync ruff format --check app tests
       - run: uv run --no-sync pytest tests/ -q
@@ -57,14 +95,49 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Free up disk space for CUDA
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm /usr/share/swift
+          sudo apt-get clean
+          docker system prune -af
+      - name: Resolve CUDA and cache benchmark mode
+        id: cuda
+        env:
+          CACHE_MODE: ${{ inputs.docker_cache_mode }}
+        run: |
+          source scripts/cuda.env
+          echo "version=$CUDA_VERSION" >> "$GITHUB_OUTPUT"
+          echo "image_tag=$CUDA_IMAGE_TAG" >> "$GITHUB_OUTPUT"
+          echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+          case "$CACHE_MODE" in
+            none) ;;
+            gha-min) echo "export=type=gha,mode=min,scope=ci-cuda-min" >> "$GITHUB_OUTPUT" ;;
+            gha-max) echo "export=type=gha,mode=max,scope=ci-cuda-max" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=buildkit
+            type=gha,scope=cuda
+            ${{ inputs.docker_cache_mode == 'gha-min' && 'type=gha,scope=ci-cuda-min' || inputs.docker_cache_mode == 'gha-max' && 'type=gha,scope=ci-cuda-max' || '' }}
+          cache-to: ${{ steps.cuda.outputs.export }}
+          build-args: |
+            CUDA_VERSION=${{ steps.cuda.outputs.version }}
+            CUDA_IMAGE_TAG=${{ steps.cuda.outputs.image_tag }}
+      - name: Report non-publishing build timing
+        if: always() && steps.cuda.outputs.started != ''
+        env:
+          STARTED: ${{ steps.cuda.outputs.started }}
+          CACHE_MODE: ${{ inputs.docker_cache_mode }}
+        run: |
+          elapsed=$(( $(date +%s) - STARTED ))
+          echo "CUDA validation (including Buildx setup and cache export): ${elapsed}s ($CACHE_MODE, no image push)" >> "$GITHUB_STEP_SUMMARY"
 
   security-scan:
     runs-on: ubuntu-latest

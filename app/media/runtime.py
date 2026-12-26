@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -31,13 +33,19 @@ from app.media.health import aggregate_media_task_runtime_health
 from app.media.models import resolve_sing_speaker
 from app.media.store import (
     MediaTaskRecord,
+    TaskSummary,
     clear_media_task_store,
+    decode_record,
     defer_reconciliation,
+    inventory_client,
+    inventory_page,
+    inventory_summaries,
     list_task_snapshot,
     load_task_record_from_redis,
     media_task_ttl_sec,
     public_metadata,
     reconciliation_batch,
+    task_key,
     task_snapshot_by_id,
     update_shared_task_record,
 )
@@ -57,14 +65,44 @@ from app.schemas.runtime_api import RuntimeErrorBody
 
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
 _RECONCILE_LOG_STATE = {"last_at": float("-inf")}
+_STATUS_LOCK = Lock()
+
+
+@dataclass
+class RuntimeCache:
+    expires: float = 0
+    status: MediaTaskRuntimeStatus | None = None
+
+
+_STATUS = RuntimeCache()
 
 
 def clear_media_task_runtime() -> None:
+    with _STATUS_LOCK:
+        _STATUS.status = None
     clear_media_task_store()
 
 
 def media_task_runtime_status() -> MediaTaskRuntimeStatus:
+    with _STATUS_LOCK:
+        if _STATUS.status is not None and time.monotonic() < _STATUS.expires:
+            return _STATUS.status
+        try:
+            client = inventory_client()
+            if client is not None:
+                status = summarize_tasks(inventory_summaries(client), "redis")
+                _STATUS.status = status
+                _STATUS.expires = time.monotonic() + 3
+                return status
+        except Exception as exc:
+            log_reconcile_error(exc)
     records, data_source = list_task_snapshot()
+    return summarize_tasks(records, data_source)
+
+
+def summarize_tasks(
+    records: list[MediaTaskRecord] | list[TaskSummary], data_source: Literal["memory", "redis"]
+) -> MediaTaskRuntimeStatus:
     queue_states = {"pending", "queued"}
     active_states = {"running"}
     state_counts: dict[str, int] = {}
@@ -103,6 +141,7 @@ def media_task_runtime_status() -> MediaTaskRuntimeStatus:
         sing_package_enabled=celery_task_package_enabled("sing"),
     )
     return MediaTaskRuntimeStatus(
+        sampled_at=time.time() if data_source == "redis" else None,
         queue_depth=queue_depth,
         active_tasks=active_tasks,
         total_tasks=len(records),
@@ -302,20 +341,43 @@ def list_media_tasks(
     offset: int = 0,
     limit: int = 50,
 ) -> MediaTaskListResponse:
+    def matches(record: MediaTaskRecord | TaskSummary) -> bool:
+        return (
+            (capability is None or record.capability == capability)
+            and (state is None or record.state == state)
+            and (request_id is None or record.request_id == request_id)
+            and (submitted_after is None or record.submitted_at >= submitted_after)
+            and (submitted_before is None or record.submitted_at <= submitted_before)
+        )
+
+    try:
+        client = inventory_client()
+        if client is not None:
+            if all(value is None for value in (capability, state, request_id, submitted_after, submitted_before)):
+                total, ids = inventory_page(client, offset, limit)
+            else:
+                summaries = [row for row in inventory_summaries(client) if matches(row)]
+                summaries.sort(key=lambda row: (row.submitted_at, row.task_id), reverse=True)
+                total = len(summaries)
+                ids = [row.task_id for row in summaries[offset : offset + limit]]
+            raw = client.mget([task_key(key) for key in ids]) if ids else []
+            page = [record for value in raw if (record := decode_record(value)) is not None and matches(record)]
+            if len(page) == len(ids):
+                return task_page(page, total, offset, limit, "redis")
+    except Exception as exc:
+        log_reconcile_error(exc)
     records, data_source = list_task_snapshot()
-    scoped = [
-        record
-        for record in records
-        if (capability is None or record.capability == capability)
-        and (state is None or record.state == state)
-        and (request_id is None or record.request_id == request_id)
-        and (submitted_after is None or record.submitted_at >= submitted_after)
-        and (submitted_before is None or record.submitted_at <= submitted_before)
-    ]
+    scoped = [record for record in records if matches(record)]
     scoped.sort(key=lambda record: (record.submitted_at, record.task_id), reverse=True)
-    items = [task_status_from_record(record, data_source=data_source) for record in scoped[offset : offset + limit]]
+    return task_page(scoped[offset : offset + limit], len(scoped), offset, limit, data_source)
+
+
+def task_page(
+    page: list[MediaTaskRecord], total: int, offset: int, limit: int, data_source: Literal["redis", "memory"]
+) -> MediaTaskListResponse:
+    items = [task_status_from_record(record, data_source=data_source) for record in page]
     return MediaTaskListResponse(
-        total=len(scoped),
+        total=total,
         count=len(items),
         offset=offset,
         limit=limit,

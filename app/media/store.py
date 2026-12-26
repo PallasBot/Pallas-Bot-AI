@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from itertools import batched
 from threading import Lock
@@ -26,6 +27,10 @@ _MEMORY_TASKS: dict[str, MediaTaskRecord] = {}
 _MAX_MEMORY_TASKS = 500
 _KEY_PREFIX = "media:task:"
 _REQUEST_KEY_PREFIX = "media:task_request:"
+_ORDER = "media:inventory:v1:submitted"
+_EXPIRY = "media:inventory:v1:expiry"
+_SUMMARY = "media:inventory:v1:summary"
+_READY = "media:inventory:v1:ready"
 _DEFAULT_TTL_SEC = 604_800
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
 _METADATA_FIELDS = frozenset({
@@ -233,7 +238,7 @@ def apply_redis_transaction(
     pipe.multi()
     _write_record(pipe, record)
     expected = [True, True] if record.request_id else [True]
-    if pipe.execute() != expected:
+    if pipe.execute()[: len(expected)] != expected:
         return None
     return record
 
@@ -272,6 +277,91 @@ def update_shared_task_record(
         return update_redis_task_record(task_id, changes, append_stage, guard=guard)
     except Exception:
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskSummary:
+    task_id: str
+    submitted_at: float
+    capability: str
+    state: str
+    request_id: str
+
+
+def index_record(client: Any, record: MediaTaskRecord, expires_at: float) -> None:
+    key = record.task_id
+    summary = json.dumps([record.submitted_at, record.capability, record.state, record.request_id])
+    client.zadd(_ORDER, {key: record.submitted_at})
+    client.zadd(_EXPIRY, {key: expires_at})
+    client.hset(_SUMMARY, key, summary)
+    for name in (_ORDER, _EXPIRY, _SUMMARY):
+        client.expire(name, 7 * 86400 + 60)
+
+
+def backfill_inventory(client: Any, *, rebuild: bool) -> None:
+    # Upgrade existing ledgers once. Never overwrite a concurrent worker update.
+    for batch in batched(client.scan_iter(match=f"{_KEY_PREFIX}*", count=100), 100):
+        keys = batch
+        if not rebuild:
+            ids = [key.removeprefix(_KEY_PREFIX) for key in keys]
+            keys = tuple(key for key, value in zip(keys, client.hmget(_SUMMARY, ids), strict=True) if value is None)
+        if not keys:
+            continue
+        with client.pipeline() as pipe:
+            pipe.watch(*keys)
+            with client.pipeline(transaction=False) as reader:
+                reader.mget(keys)
+                for key in keys:
+                    reader.pttl(key)
+                values, *ttls = reader.execute()
+            pipe.multi()
+            for value, ttl in zip(values, ttls, strict=True):
+                record = decode_record(value)
+                if record is not None and ttl > 0:
+                    index_record(pipe, record, time.time() + ttl / 1000)
+            pipe.execute()
+    client.set(_READY, "1", ex=media_task_ttl_sec())
+
+
+_PRUNE = """
+local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 128)
+for _, id in ipairs(ids) do
+    local remaining = redis.call('PTTL', ARGV[2] .. id)
+    if remaining > 0 then
+        redis.call('ZADD', KEYS[1], ARGV[1] + remaining / 1000, id)
+    else
+        redis.call('ZREM', KEYS[1], id)
+        redis.call('ZREM', KEYS[2], id)
+        redis.call('HDEL', KEYS[3], id)
+    end
+end
+return #ids
+"""
+
+
+def inventory_client() -> Any:
+    if not redis_task_store_enabled():
+        return None
+    client = redis_client()
+    partial = client.exists(_ORDER, _SUMMARY, _EXPIRY) not in (0, 3)
+    if partial or client.get(_READY) != "1":
+        backfill_inventory(client, rebuild=partial)
+    now = time.time()
+    while client.eval(_PRUNE, 3, _EXPIRY, _ORDER, _SUMMARY, now, _KEY_PREFIX) == 128:
+        pass
+    return client
+
+
+def inventory_summaries(client: Any) -> list[TaskSummary]:
+    return [TaskSummary(key, *json.loads(raw)) for key, raw in client.hgetall(_SUMMARY).items()]
+
+
+def inventory_page(client: Any, offset: int, limit: int) -> tuple[int, list[str]]:
+    with client.pipeline() as pipe:
+        pipe.zcard(_ORDER)
+        pipe.zrevrange(_ORDER, offset, offset + limit - 1)
+        total, ids = pipe.execute()
+    return total, ids
 
 
 def list_task_snapshot() -> tuple[list[MediaTaskRecord], Literal["redis", "memory"]]:
@@ -458,13 +548,16 @@ def _write_record(client: Any, record: MediaTaskRecord) -> None:
     client.setex(task_key(record.task_id), ttl, payload)
     if record.request_id:
         client.setex(request_task_key(record.request_id), ttl, record.task_id)
+    index_record(client, record, time.time() + ttl)
 
 
 def persist_task_record(record: MediaTaskRecord) -> None:
     if not redis_task_store_enabled():
         return
     try:
-        _write_record(redis_client(), record)
+        with redis_client().pipeline() as pipe:
+            _write_record(pipe, record)
+            pipe.execute()
     except Exception:
         return
 
@@ -492,7 +585,7 @@ def reserve_task_record(record: MediaTaskRecord) -> tuple[MediaTaskRecord, bool]
                 pipe.multi()
                 _write_record(pipe, record)
                 result = pipe.execute()
-                if result != [True, True]:
+                if result[:2] != [True, True]:
                     raise RuntimeError("media task reservation unavailable")
             cache_task_record(record)
             return record, True

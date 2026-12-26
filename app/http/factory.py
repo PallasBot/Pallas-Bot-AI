@@ -51,6 +51,10 @@ def create_app(*, enabled_endpoints: Iterable[str] | None = None) -> FastAPI:
     app.include_router(build_api_router(selected), prefix="/api")
     app.include_router(build_v1_router(selected), prefix="/v1")
 
+    @app.get("/live", include_in_schema=False)
+    async def live() -> dict[str, str]:
+        return {"status": "ok"}
+
     def health_check():
         payload = {
             "status": "ok",

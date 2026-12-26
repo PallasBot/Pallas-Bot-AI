@@ -60,6 +60,7 @@ def test_persist_and_load_from_redis(mock_redis_client: MagicMock, mock_enabled:
     clear_media_task_store()
     client = MagicMock()
     mock_redis_client.return_value = client
+    client.pipeline.return_value.__enter__.return_value = client
     stored: dict[str, str] = {}
 
     def _setex(key: str, _ttl: int, value: str) -> None:
@@ -90,6 +91,7 @@ def test_persist_and_load_from_redis(mock_redis_client: MagicMock, mock_enabled:
 def test_redis_inventory_survives_restart_and_supersedes_stale_api_cache(monkeypatch) -> None:
     records: dict[str, str] = {}
     client = MagicMock()
+    client.pipeline.return_value.__enter__.return_value = client
     client.setex.side_effect = lambda key, _ttl, value: records.__setitem__(key, value)
     client.get.side_effect = records.get
     client.scan_iter.side_effect = lambda **_kwargs: (key for key in records if key.startswith("media:task:"))

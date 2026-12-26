@@ -88,6 +88,7 @@ class MediaTaskCapabilityRuntime(BaseModel):
 
 
 class MediaTaskRuntimeStatus(BaseModel):
+    sampled_at: float | None = None
     queue_depth: int = 0
     active_tasks: int = 0
     total_tasks: int = 0

@@ -342,6 +342,34 @@ def test_e05_deadlines_worker_lost_and_live_progress(isolated_redis, monkeypatch
     assert late.callback_state == "acknowledged"
 
 
+def test_inventory_page_reads_only_requested_rows(isolated_redis, monkeypatch):
+    client, _ = isolated_redis
+    ids = []
+    for index in range(12):
+        record = execution.new_record(f"page-{index}", "media.tts", {})
+        record.submitted_at = 100
+        store.reserve_task_record(record)
+        ids.append(record.task_id)
+    ids.sort(reverse=True)
+    read = MagicMock(wraps=client.mget)
+    monkeypatch.setattr(client, "mget", read)
+    page = runtime.list_media_tasks(offset=1, limit=2)
+    assert page.total == 12
+    assert [item.task_id for item in page.items] == ids[1:3]
+    assert sum(len(call.args[0]) for call in read.call_args_list) == 2
+    assert runtime.list_media_tasks(capability="media.tts", limit=1).total == 12
+    assert runtime.list_media_tasks(request_id="page-9").total == 1
+    client.delete(store._ORDER)
+    assert runtime.list_media_tasks(limit=1).total == 12
+    client.delete(store._ORDER, store._SUMMARY, store._EXPIRY, store._READY)
+    assert runtime.list_media_tasks(limit=1).items[0].task_id == ids[0]
+    client.delete(store.task_key(ids[0]))
+    client.zadd(store._EXPIRY, {ids[0]: 0})
+    assert runtime.list_media_tasks(limit=1).total == 11
+    assert runtime.media_task_runtime_status().total_tasks == 11
+    runtime.clear_media_task_runtime()
+
+
 def test_e05_scan_page_tail_gets_checked(isolated_redis):
     client, _url = isolated_redis
     expected = set()

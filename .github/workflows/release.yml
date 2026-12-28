@@ -6,6 +6,9 @@ on:
       - v*
   workflow_dispatch:
     inputs:
+      rebuild_tag:
+        description: '从 dev 重建当前 main 上的签名标签，如 v4.1.15'
+        type: string
       bot_tag:
         description: '联合发版时校验的 Bot 标签'
         type: string
@@ -27,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.get_version.outputs.version }}
+      commit: ${{ steps.get_version.outputs.commit }}
 
     steps:
       - name: Checkout
@@ -34,17 +38,30 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify signed tag, main and dev CI
+        id: get_version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBUILD_TAG: ${{ inputs.rebuild_tag }}
+        run: |
+          set -euo pipefail
+          target="$GITHUB_SHA"
+          if [[ -n "$REBUILD_TAG" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/dev ]]
+            [[ "$REBUILD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            target=$(git rev-parse "refs/tags/$REBUILD_TAG^{commit}")
+            GITHUB_REF_NAME="$REBUILD_TAG" GITHUB_REF="refs/tags/$REBUILD_TAG" GITHUB_SHA="$target" python3 tools/release_tag.py
+            git checkout --detach "$target"
+          else
+            python3 tools/release_tag.py
+          fi
+          echo "commit=$target" >> "$GITHUB_OUTPUT"
+
       - name: Verify minimum Bot commit
         id: compat
         env:
           BOT_TAG: ${{ inputs.bot_tag }}
         run: bash .github/check-bot-release.sh
-
-      - name: Verify signed tag, main and dev CI
-        id: get_version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 tools/release_tag.py
 
       - name: Generate changelog
         id: changelog
@@ -71,7 +88,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.get_version.outputs.version }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ steps.get_version.outputs.commit }}
           name: Pallas-Bot AI ${{ steps.get_version.outputs.version }}
           files: release-manifest.json
           prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease }}
@@ -83,7 +100,7 @@ jobs:
 
             ${{ steps.changelog.outputs.announcement }}
 
-            完整变更见下方提交明细。<!-- release:${{ github.ref_name }} -->
+            完整变更见下方提交明细。<!-- release:${{ steps.get_version.outputs.version }} -->
 
             ## 下载与部署
 
@@ -119,6 +136,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.create-release.outputs.commit }}
           submodules: recursive
 
       - name: Resolve CUDA and image tags

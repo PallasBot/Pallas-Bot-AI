@@ -55,7 +55,7 @@ sing = [
     "av>=15.1.0,<16",
     "demucs>=4.0.1",
     "einops>=0.8.1",
-    "fairseq @ git+https://github.com/One-sixth/fairseq.git",
+    "fairseq @ git+https://github.com/One-sixth/fairseq.git@44800430a728c2216fd1cf1e8daa672f50dfacba",
     "ffmpeg-python>=0.2.0",
     "gin-config>=0.5.0",
     "librosa==0.10.2",
@@ -76,7 +76,7 @@ sing = [
     "torchcrepe>=0.0.23",
     "torchfcpe>=0.0.4",
     "tqdm>=4.66.5",
-    "transformers>=5.10.0",
+    "transformers>=5.25.0",
     "faiss-cpu>=1.7.4",
 ]
 tts = [
@@ -90,7 +90,7 @@ tts = [
     "pytorch-lightning>=2.5.2",
     "onnxruntime-gpu>=1.22.0",
     "tqdm>=4.67.1",
-    "transformers>=5.10.0",
+    "transformers>=5.25.0",
     "peft>=0.15.2",
     "ffmpeg-python>=0.2.0",
     "g2p-en>=2.1.0",
@@ -115,21 +115,32 @@ conflicts = [
     [{ extra = "gpu" }, { extra = "gpu-cu126" }],
 ]
 override-dependencies = [
-    # fairseq 0.12.2 锁定 hydra-core<1.1，与 Python 3.12 / demucs(dora) 不兼容
-    "hydra-core>=1.3.7",
     # pyworld 0.3.5（Windows 只有轮子、无法源码构建）在 __init__ 里 import pkg_resources，
     # setuptools 82 起已移除该模块；故仅 Windows 钉回仍带 pkg_resources 的最后一版
     "setuptools>=80,<82; sys_platform == 'win32'",
-    "setuptools>=83; sys_platform != 'win32'",
+    "setuptools>=84.1.0; sys_platform != 'win32'",
 ]
 constraint-dependencies = [
     "aiohttp>=3.14.4",
     "certifi>=2026.10.19",
+    "filelock>=4.3.0",
+    "hydra-core>=1.3.8",
+    "msgpack>=1.2.3",
     "multidict>=6.9.1",
     "pillow>=13.0.0",
     "urllib3>=2.8.0",
     "werkzeug>=3.1.9",
-    "setuptools>=83; sys_platform != 'win32'",
+    "setuptools>=84.1.0; sys_platform != 'win32'",
+]
+
+# match-runtime 需要在构建前解析依赖；调整 fairseq 提交时同步核对 install_requires。
+[[tool.uv.dependency-metadata]]
+name = "fairseq"
+version = "0.12.3"
+requires-dist = [
+    "cffi", "cython", "hydra-core>=1.3.2", "omegaconf", "numpy>=1.21.3",
+    "regex", "sacrebleu>=1.4.12", "torch>=1.13", "tqdm", "bitarray",
+    "torchaudio>=0.8.0", "scikit-learn", "packaging",
 ]
 
 [tool.uv.extra-build-dependencies]

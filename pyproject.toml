@@ -1,6 +1,6 @@
 [project]
 name = "pallas-bot-ai"
-version = "4.1.14"
+dynamic = ["version"]
 description = "Pallas-Bot AI Backend"
 authors = [{ name = "mxcoras", email = "mxcoras@outlook.com" }]
 license = { file = "LICENSE" }
@@ -25,8 +25,11 @@ dependencies = [
 pallas-ai = "app.cli:main"
 
 [build-system]
-requires = ["setuptools>=80"]
+requires = ["setuptools>=80", "setuptools-scm>=9.2"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools_scm]
+fallback_version = "0.0.0.dev0"
 
 [tool.setuptools.packages.find]
 include = ["app*", "pyncm_async*"]

@@ -9,16 +9,13 @@ on:
       bot_tag:
         description: '联合发版时校验的 Bot 标签'
         type: string
-      version:
-        description: "Release tag（如 v0.2.0）"
-        required: true
-        type: string
       prerelease:
         description: "标记为 GitHub 预发布"
         type: boolean
         default: false
 
 permissions:
+  actions: read
   contents: write
 
 concurrency:
@@ -43,26 +40,11 @@ jobs:
           BOT_TAG: ${{ inputs.bot_tag }}
         run: bash .github/check-bot-release.sh
 
-      - name: Resolve version
+      - name: Verify signed tag, main and dev CI
         id: get_version
         env:
-          VERSION: ${{ inputs.version || github.ref_name }}
-        run: |
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
-            test "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA"
-          else
-            test "$GITHUB_REF" = refs/heads/main
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Verify release version
-        env:
-          VERSION: ${{ steps.get_version.outputs.version }}
-        run: |
-          set -euo pipefail
-          PACKAGE_VERSION=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          test "${VERSION}" = "v${PACKAGE_VERSION}"
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release_tag.py
 
       - name: Generate changelog
         id: changelog
@@ -72,27 +54,17 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x tools/generate_release_changelog.sh
-          PREVIOUS=""
-          if git rev-parse "${VERSION}^{commit}" >/dev/null 2>&1; then
-            PREVIOUS=$(git describe --tags --abbrev=0 "${VERSION}^" 2>/dev/null || true)
-          fi
-          if [ -z "${PREVIOUS}" ]; then
-            PREVIOUS=$(git tag -l 'v*' --sort=-version:refname | grep -Fxv "${VERSION}" | head -n1 || true)
-          fi
+          PREVIOUS="${{ steps.get_version.outputs.previous }}"
           CHANGELOG=$(./tools/generate_release_changelog.sh "${PREVIOUS}" "${VERSION}" "${REPOSITORY}")
-          NOTES="release-notes/${VERSION}.md"
-          if [ ! -f "$NOTES" ] || ! grep -q '[^[:space:]]' "$NOTES"; then
-            echo "::error::Missing or empty release notes: $NOTES"
-            exit 1
-          fi
-          ANNOUNCE=$(cat "$NOTES")
+          ANNOUNCE=$(cat "$RUNNER_TEMP/announcement.md")
+          delimiter="END_$(openssl rand -hex 16)"
           {
-            echo 'announcement<<EOF'
+            echo "announcement<<$delimiter"
             printf '%s\n' "${ANNOUNCE}"
-            echo EOF
-            echo 'changelog<<EOF'
+            echo "$delimiter"
+            echo "changelog<<$delimiter"
             echo "${CHANGELOG}"
-            echo EOF
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
@@ -111,7 +83,7 @@ jobs:
 
             ${{ steps.changelog.outputs.announcement }}
 
-            完整变更与修复细节见[本版 CHANGELOG](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CHANGELOG.md)。
+            完整变更见下方提交明细。<!-- release:${{ github.ref_name }} -->
 
             ## 下载与部署
 
@@ -190,6 +162,7 @@ jobs:
           push: true
           tags: ${{ steps.image.outputs.tags }}
           build-args: |
+            PALLAS_AI_VERSION=${{ needs.create-release.outputs.version }}
             CUDA_VERSION=${{ steps.image.outputs.cuda }}
             CUDA_IMAGE_TAG=${{ steps.image.outputs.cuda_tag }}
           # Inline cache is attached to the already-published image; retain

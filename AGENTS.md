@@ -6,7 +6,7 @@
 - `dev` 是唯一开发主线。从最新 `origin/dev` 建 `feat/`、`fix/` 或 `refactor/` 分支，一个 PR 解决一类问题，目标 `dev`，默认 squash 合入。并行任务分开使用 worktree。
 - `main` 仅用于发布，只允许从 `dev` 快进更新。禁止直接向 `main` 提交或发起 PR，紧急修复也先合入 `dev`。
 - 仅在明确要求时提交，先给出单行 `type(scope): 中文短句` 草案并等确认。不要加 trailer。推送、合并和打 tag 需单独授权，禁止对主线强推。
-- 用户可见的变化写入 `CHANGELOG.md` 的 `Unreleased`；普通 PR 不改版本。接口、任务状态或回调语义变化同步 `docs/architecture/`，说明对 Bot 调用端的影响。
+- CHANGELOG 保留历史。使用 Bot 仓 `tools/release.py --ai vX.Y.Z /path/ai.md` 预检，获得授权后加 `--publish <预检确认码>`，通过本地签名标签提供版本与公告。接口、任务状态或回调语义变化同步 `docs/architecture/`，说明对 Bot 调用端的影响。
 
 ## 开发与验证
 

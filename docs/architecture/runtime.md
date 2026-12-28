@@ -5,6 +5,8 @@
 本仓是 Pallas-Bot 的**可选媒体后端**：唱歌、TTS 等异步任务，以及可选的遗留酒后 RWKV。  
 **通用 LLM 闲聊与工具循环在 Bot 内核**（`pallas/product/llm`），不经本仓 Chat API。
 
+正式镜像构建时，工作流将已验证的签名标签传给 `PALLAS_AI_VERSION`，Python 包和 HTTP API 使用去掉 `v` 的版本。源码安装时从 Git 元数据生成包版本，缺失 Git 与版本元数据时回退到 `0.0.0.dev0`。
+
 ## 探活与媒体任务查询
 
 容器使用 `GET /live` 探测 HTTP 存活，不访问任务库。`/health` 和 `/api/health` 保留详细字段，媒体运行状态与任务 runtime 接口在进程内共用 3 秒 Redis 统计缓存，`sampled_at` 为 Unix 秒。

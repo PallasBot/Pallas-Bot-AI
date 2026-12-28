@@ -36,12 +36,13 @@ WORKDIR /build
 
 # 复制依赖文件
 COPY pyproject.toml uv.lock ./
+ARG PALLAS_AI_VERSION
 
 # 创建虚拟环境并安装依赖
 RUN uv venv --python 3.12 \
-    && uv sync --all-groups --extra gpu \
+    && SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PALLAS_BOT_AI="${PALLAS_AI_VERSION#v}" uv sync --locked --all-groups --extra gpu \
     && find /build/.venv -name "*.pyc" -delete \
-    && find /build/.venv -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true \
+    && find /build/.venv -name "__pycache__" -type d -prune -exec rm -rf {} + \
     && rm -rf /tmp/uv-cache \
     && rm -rf /root/.cache
 
@@ -92,6 +93,8 @@ COPY --from=builder /build/.venv /server/.venv
 RUN mkdir -p logs resource/chat/models resource/sing/models resource/tts
 
 # 复制应用代码
+ARG PALLAS_AI_VERSION
+ENV PALLAS_AI_VERSION=${PALLAS_AI_VERSION}
 COPY app/ ./app/
 COPY pyncm_async/ ./pyncm_async/
 COPY Docker/ ./Docker/

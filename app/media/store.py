@@ -33,6 +33,13 @@ _SUMMARY = "media:inventory:v1:summary"
 _READY = "media:inventory:v1:ready"
 _DEFAULT_TTL_SEC = 604_800
 _TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "timeout"})
+_GET_RECORD_BY_REQUEST = """
+local task_id = redis.call('GET', KEYS[1])
+if not task_id then
+    return nil
+end
+return redis.call('GET', ARGV[1] .. task_id)
+"""
 _METADATA_FIELDS = frozenset({
     "song_id",
     "speaker",
@@ -600,8 +607,14 @@ def get_record_by_request_id(request_id: str) -> MediaTaskRecord | None:
         return None
     if redis_task_store_enabled():
         try:
-            task_id = redis_client().get(request_task_key(request_id))
-            record = decode_record(redis_client().get(task_key(str(task_id)))) if task_id else None
+            client = redis_client()
+            try:
+                raw = client.eval(_GET_RECORD_BY_REQUEST, 1, request_task_key(request_id), _KEY_PREFIX)
+            except Exception:
+                # Keep compatibility with Redis-compatible services that do not enable scripting.
+                task_id = client.get(request_task_key(request_id))
+                raw = client.get(task_key(str(task_id))) if task_id else None
+            record = decode_record(raw)
             if record is not None and record.request_id == request_id:
                 cache_task_record(record)
                 return record

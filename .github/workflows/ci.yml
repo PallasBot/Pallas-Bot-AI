@@ -68,7 +68,27 @@ jobs:
           key: ${{ steps.uv.outputs.cache-key }}
       - run: uv run --no-sync ruff check app tests
       - run: uv run --no-sync ruff format --check app tests
-      - run: uv run --no-sync pytest tests/ -q
+      - run: uv run --no-sync pytest tests/ -q --ignore=tests/test_media_handoff_redis.py
+
+  redis-handoff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - run: uv sync --locked --group dev
+      - name: Install Redis for isolated test processes
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends redis-server
+      - name: Run cross-process media handoff regressions
+        run: |
+          redis_server=$(command -v redis-server)
+          test -x "$redis_server"
+          PALLAS_TEST_REDIS_SERVER="$redis_server" uv run --no-sync pytest tests/test_media_handoff_redis.py -q
 
   dockerfile-lint:
     runs-on: ubuntu-latest

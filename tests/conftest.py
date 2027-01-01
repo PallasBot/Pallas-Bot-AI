@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import sys
 from itertools import starmap
-from unittest.mock import MagicMock
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -22,6 +25,24 @@ def isolate_media_task_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     yield
     store.clear_media_task_store()
     execution.reset_progress_circuit()
+
+
+@pytest.fixture
+def song_download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncMock:
+    """在点歌 worker 的延迟导入处替换下载器，避免加载本地登录态。"""
+    audio = tmp_path / "12345.mp3"
+    audio.write_bytes(b"fake-audio")
+    download = AsyncMock(return_value=audio)
+    monkeypatch.setitem(sys.modules, "app.media.services.ncm_loader", SimpleNamespace(download=download))
+    return download
+
+
+@pytest.fixture(autouse=True)
+def real_report_progress(monkeypatch: pytest.MonkeyPatch):
+    """任务测试不请求 Bot，仅上报协议测试显式调用原函数。"""
+    report = execution.report_progress
+    monkeypatch.setattr(execution, "report_progress", AsyncMock(return_value=True))
+    return report
 
 
 @pytest.fixture

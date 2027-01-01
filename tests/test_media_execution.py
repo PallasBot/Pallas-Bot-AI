@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-import types
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,8 +17,7 @@ from app.media.store import (
 from app.workers.fast import request_tasks
 
 
-def test_execution_records_stages_and_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(execution, "report_progress", AsyncMock(return_value=True))
+def test_execution_records_stages_and_finishes() -> None:
     record = execution.register_execution("req-exec-1", "media.tts", metadata={"text_chars": 5})
     assert record is not None
     assert record.state == "queued"
@@ -82,7 +79,7 @@ def test_media_task_store_does_not_accept_unknown_capability() -> None:
     assert record_from_dict(raw) is None
 
 
-def test_report_progress_posts_stage_payload_with_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_report_progress_posts_stage_payload_with_bearer(monkeypatch: pytest.MonkeyPatch, real_report_progress) -> None:
     execution.reset_progress_circuit()
     captured: list[dict] = []
 
@@ -106,7 +103,7 @@ def test_report_progress_posts_stage_payload_with_bearer(monkeypatch: pytest.Mon
     monkeypatch.setattr(execution.settings, "callback_port", 8088)
     monkeypatch.setattr(execution.settings, "api_bearer_token", "secret-token")
 
-    ok = asyncio.run(execution.report_progress("req-progress", stage="separate", status="started", detail="chunk"))
+    ok = asyncio.run(real_report_progress("req-progress", stage="separate", status="started", detail="chunk"))
 
     assert ok is True
     assert captured == [
@@ -147,10 +144,11 @@ def test_failed_stage_reports_class_and_redacted_detail(monkeypatch: pytest.Monk
 
 def test_report_progress_skips_without_token_and_opens_circuit_on_failure(
     monkeypatch: pytest.MonkeyPatch,
+    real_report_progress,
 ) -> None:
     execution.reset_progress_circuit()
     monkeypatch.setattr(execution.settings, "api_bearer_token", "")
-    assert asyncio.run(execution.report_progress("req-no-token", stage="queued", status="completed")) is False
+    assert asyncio.run(real_report_progress("req-no-token", stage="queued", status="completed")) is False
 
     monkeypatch.setattr(execution.settings, "api_bearer_token", "secret-token")
     calls = {"count": 0}
@@ -171,35 +169,26 @@ def test_report_progress_skips_without_token_and_opens_circuit_on_failure(
 
     monkeypatch.setattr(execution.httpx, "AsyncClient", FailingClient)
 
-    assert asyncio.run(execution.report_progress("req-fail", stage="queued", status="completed")) is False
-    assert asyncio.run(execution.report_progress("req-fail", stage="download", status="started")) is False
+    assert asyncio.run(real_report_progress("req-fail", stage="queued", status="completed")) is False
+    assert asyncio.run(real_report_progress("req-fail", stage="download", status="started")) is False
     assert calls["count"] == 1
 
 
 def test_request_task_records_download_stages_and_callback(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
+    song_download: AsyncMock,
 ) -> None:
-    for name in ("pyncm_async", "pyncm_async.apis", "pyncm_async.apis.login"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-
-    audio_path = tmp_path / "12345.mp3"
-    audio_path.write_bytes(b"fake-audio")
-
-    async def fake_download(_song_id: int):
-        return audio_path
-
     async def fake_callback(request_id: str, **kwargs):
         execution.execution_finished(request_id, succeeded=kwargs.get("status") != "failed")
 
     progress = AsyncMock(return_value=True)
     monkeypatch.setattr(execution, "report_progress", progress)
-    monkeypatch.setattr("app.media.services.ncm_loader.download", fake_download)
     monkeypatch.setattr(request_tasks, "callback", fake_callback)
 
     ok = asyncio.run(request_tasks._request_task_async("req-request-1", 12345))
 
     assert ok is True
+    song_download.assert_awaited_once_with(12345)
     record = get_record_by_request_id("req-request-1")
     assert record is not None
     assert record.state == "succeeded"

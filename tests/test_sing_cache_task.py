@@ -1,55 +1,54 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import sys
-import types
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
 
-
-def _install_sing_import_stubs(monkeypatch: pytest.MonkeyPatch) -> None:
-    asyncer = types.ModuleType("asyncer")
-    asyncer.asyncify = lambda fn: fn
-    monkeypatch.setitem(sys.modules, "asyncer", asyncer)
-
-    pydub = types.ModuleType("pydub")
-    pydub.AudioSegment = type("AudioSegment", (), {})
-    monkeypatch.setitem(sys.modules, "pydub", pydub)
-
-    for name in ("pyncm_async", "pyncm_async.apis", "pyncm_async.apis.login", "librosa", "soundfile"):
-        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
-
-    pkg = "app.workers.sing"
-    for sub, attrs in {
-        "mixer": {"mix": lambda *args, **kwargs: None, "splice": lambda *args, **kwargs: None},
-        "separater": {"separate": lambda *args, **kwargs: None},
-        "slicer": {"slice_audio": lambda *args, **kwargs: None},
-    }.items():
-        module = types.ModuleType(f"{pkg}.{sub}")
-        for name, value in attrs.items():
-            setattr(module, name, value)
-        monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    ncm_loader = types.ModuleType("app.media.services.ncm_loader")
-    ncm_loader.download = lambda *args, **kwargs: None
-    monkeypatch.setitem(sys.modules, ncm_loader.__name__, ncm_loader)
-
-    inference = types.ModuleType("app.media.sing.inference")
-    inference.inference = lambda *args, **kwargs: None
-    monkeypatch.setitem(sys.modules, inference.__name__, inference)
-    monkeypatch.delitem(sys.modules, "app.workers.sing.sing_tasks", raising=False)
-    monkeypatch.delitem(sys.modules, "app.workers.sing", raising=False)
+from app.core.celery import celery_app
+from app.media import sing_cache_paths
 
 
-def _load_sing_tasks(monkeypatch: pytest.MonkeyPatch):
-    _install_sing_import_stubs(monkeypatch)
-    from app.workers.sing import sing_tasks  # noqa: PLC0415
+def load_sing_module(name: str, imports: pytest.MonkeyPatch):
+    """直接加载被测模块，避免包入口导入完整的翻唱依赖或保留带替身的 worker。"""
+    source = Path(__file__).parents[1] / "app/workers/sing" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"app.workers.sing.{name}", source)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    imports.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
 
-    return sing_tasks
+
+@pytest.fixture
+def cache_cleanup(monkeypatch: pytest.MonkeyPatch):
+    return load_sing_module("cache_cleanup", monkeypatch)
+
+
+@pytest.fixture
+def sing_tasks():
+    dependencies = {
+        "asyncer": SimpleNamespace(asyncify=None),
+        "app.media.services.ncm_loader": SimpleNamespace(download=None),
+        "app.media.sing.inference": SimpleNamespace(inference=None),
+        "app.workers.sing.cache_paths": sing_cache_paths,
+        "app.workers.sing.mixer": SimpleNamespace(mix=None, splice=None),
+        "app.workers.sing.separater": SimpleNamespace(separate=None),
+        "app.workers.sing.slicer": SimpleNamespace(slice_audio=None),
+    }
+    with pytest.MonkeyPatch.context() as imports:
+        imports.setattr(celery_app, "task", MagicMock())
+        for name, dependency in dependencies.items():
+            imports.setitem(sys.modules, name, dependency)
+        return load_sing_module("sing_tasks", imports)
 
 
 def write_cache(path: Path, atime: float) -> Path:
@@ -59,9 +58,9 @@ def write_cache(path: Path, atime: float) -> Path:
     return path
 
 
-def test_cleanup_reads_policy_dynamically_and_deletes_expired(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.workers.sing import cache_cleanup  # noqa: PLC0415
-
+def test_cleanup_reads_policy_dynamically_and_deletes_expired(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup
+) -> None:
     now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
     old = now.timestamp() - 40 * 86400
     expired = write_cache(tmp_path / "ncm/1.mp3", old)
@@ -76,9 +75,9 @@ def test_cleanup_reads_policy_dynamically_and_deletes_expired(monkeypatch: pytes
     assert second.removed == []
 
 
-def test_cleanup_protects_recent_song_across_stages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.workers.sing import cache_cleanup  # noqa: PLC0415
-
+def test_cleanup_protects_recent_song_across_stages(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup
+) -> None:
     now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
     old = now.timestamp() - 60 * 86400
     recent = now.timestamp() - 60
@@ -103,9 +102,9 @@ def test_cleanup_protects_recent_song_across_stages(monkeypatch: pytest.MonkeyPa
     assert result.protected_song_keys == ("9",)
 
 
-def test_cleanup_size_zero_and_file_errors_continue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from app.workers.sing import cache_cleanup  # noqa: PLC0415
-
+def test_cleanup_size_zero_and_file_errors_continue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup
+) -> None:
     now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
     old = now.timestamp() - 60 * 86400
     failed = write_cache(tmp_path / "splices/pallas/9_full_0key_pallas.mp3", now.timestamp())
@@ -138,18 +137,14 @@ def test_cleanup_size_zero_and_file_errors_continue(monkeypatch: pytest.MonkeyPa
     assert result.protected_song_keys == ()
 
 
-def test_cleanup_scheduler_uses_shanghai_0415() -> None:
-    from app.workers.sing.cache_cleanup import cleanup_scheduler  # noqa: PLC0415
-
-    trigger = cleanup_scheduler.get_job("sing-cache-cleanup").trigger
+def test_cleanup_scheduler_uses_shanghai_0415(cache_cleanup) -> None:
+    trigger = cache_cleanup.cleanup_scheduler.get_job("sing-cache-cleanup").trigger
     assert str(trigger.timezone) == "Asia/Shanghai"
     assert str(trigger.fields[5]) == "4"
     assert str(trigger.fields[6]) == "15"
 
 
-def test_find_stage_cache_prefers_speaker_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sing_tasks = _load_sing_tasks(monkeypatch)
-
+def test_find_stage_cache_prefers_speaker_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sing_tasks) -> None:
     root = tmp_path / "resource/sing"
     filename = "9_chunk1_0key_amiya.mp3"
     current = root / "mix/amiya" / filename
@@ -166,9 +161,9 @@ def test_find_stage_cache_prefers_speaker_path(monkeypatch: pytest.MonkeyPatch, 
     assert scheduled == []
 
 
-def test_find_stage_cache_falls_back_and_schedules_archive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sing_tasks = _load_sing_tasks(monkeypatch)
-
+def test_find_stage_cache_falls_back_and_schedules_archive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sing_tasks
+) -> None:
     root = tmp_path / "resource/sing"
     filename = "9_chunk1_0key_amiya.mp3"
     legacy = root / "mix" / filename
@@ -183,9 +178,7 @@ def test_find_stage_cache_falls_back_and_schedules_archive(monkeypatch: pytest.M
     assert scheduled == [("mix", "amiya", str(legacy))]
 
 
-def test_sing_task_prefers_speaker_splice_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sing_tasks = _load_sing_tasks(monkeypatch)
-
+def test_sing_task_prefers_speaker_splice_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sing_tasks) -> None:
     root = tmp_path / "resource/sing"
     filename = "9_full_0key_amiya.mp3"
     current = root / "splices/amiya" / filename
@@ -205,9 +198,7 @@ def test_sing_task_prefers_speaker_splice_cache(monkeypatch: pytest.MonkeyPatch,
     assert callbacks == [b"current"]
 
 
-def test_sing_task_archives_legacy_splice_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    sing_tasks = _load_sing_tasks(monkeypatch)
-
+def test_sing_task_archives_legacy_splice_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sing_tasks) -> None:
     root = tmp_path / "resource/sing"
     legacy = root / "splices/9_full_0key_amiya.mp3"
     legacy.parent.mkdir(parents=True)

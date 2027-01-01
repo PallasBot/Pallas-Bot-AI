@@ -6,7 +6,7 @@ import anyio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_suffix, logger, task_log
-from app.media.execution import execution_stage, execution_started
+from app.media.execution import execution_failed, execution_stage, execution_started
 from app.media.services.callback import callback
 
 
@@ -25,7 +25,16 @@ def run_celery_async(coro):
 
 @celery_app.task(name="request")
 def request_task(request_id: str, song_id: int):
-    return run_celery_async(_request_task_async(request_id, song_id))
+    return run_celery_async(_request_task_with_failure_report(request_id, song_id))
+
+
+async def _request_task_with_failure_report(request_id: str, song_id: int):
+    try:
+        return await _request_task_async(request_id, song_id)
+    except Exception as exc:
+        await execution_failed(request_id, exc)
+        await callback(request_id, status="failed")
+        raise
 
 
 async def _request_task_async(request_id: str, song_id: int):
@@ -38,7 +47,7 @@ async def _request_task_async(request_id: str, song_id: int):
     origin = await download(song_id)
     if not origin:
         logger.error("request task download failed{} song_id={}", log_id_suffix(request_id), song_id)
-        await execution_stage(request_id, "download", "failed")
+        await execution_stage(request_id, "download", "failed", "source_not_found")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "download", "completed")

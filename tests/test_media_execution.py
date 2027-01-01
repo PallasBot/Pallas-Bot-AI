@@ -119,6 +119,32 @@ def test_report_progress_posts_stage_payload_with_bearer(monkeypatch: pytest.Mon
     ]
 
 
+def test_failed_stage_reports_class_and_redacted_detail(monkeypatch: pytest.MonkeyPatch) -> None:
+    execution.reset_progress_circuit()
+    captured: list[dict] = []
+
+    async def fake_report(_request_id, **kwargs):
+        captured.append(kwargs)
+        return True
+
+    monkeypatch.setattr(execution, "report_progress", fake_report)
+    record = execution.register_execution("req-failure-detail", "media.sing")
+    assert record is not None
+    asyncio.run(execution.execution_started("req-failure-detail", "media.sing"))
+    asyncio.run(
+        execution.execution_stage(
+            "req-failure-detail",
+            "slice",
+            "failed",
+            "ffmpeg: bearer secret-token cannot decode input",
+        )
+    )
+
+    assert captured[-1]["event"]["failure_class"] == "slice_failed"
+    assert "secret-token" not in captured[-1]["event"]["failure_detail"]
+    assert captured[-1]["event"]["failure_detail"].startswith("ffmpeg:")
+
+
 def test_report_progress_skips_without_token_and_opens_circuit_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

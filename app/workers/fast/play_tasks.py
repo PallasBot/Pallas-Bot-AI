@@ -6,7 +6,7 @@ import anyio
 
 from app.core.celery import celery_app
 from app.core.logger import log_id_suffix, logger
-from app.media.execution import execution_stage, execution_started
+from app.media.execution import execution_failed, execution_stage, execution_started
 from app.media.services.callback import callback
 from app.media.sing_cache_paths import speaker_cache_dir
 
@@ -70,7 +70,7 @@ async def _play_task_async(request_id: str, speaker: str = ""):
                 log_id_suffix(request_id, label="request_id"),
                 speaker or "<any>",
             )
-            await execution_stage(request_id, "select_song", "failed")
+            await execution_stage(request_id, "select_song", "failed", "no_playable_audio")
             await callback(request_id, status="failed")
             return False
         await execution_stage(request_id, "select_song", "completed")
@@ -110,7 +110,7 @@ async def _play_task_async(request_id: str, speaker: str = ""):
                 log_id_suffix(request_id, label="request_id"),
                 type(exc).__name__,
             )
-            await execution_stage(request_id, "load_song", "failed")
+            await execution_stage(request_id, "load_song", "failed", f"{type(exc).__name__}: {exc}")
             await callback(request_id, status="failed")
             return False
         await execution_stage(request_id, "load_song", "completed")
@@ -130,5 +130,6 @@ async def _play_task_async(request_id: str, speaker: str = ""):
             log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
+        await execution_failed(request_id, exc)
         await callback(request_id, status="failed")
         return False

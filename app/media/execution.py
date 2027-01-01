@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import time
 from contextvars import ContextVar
 from threading import Lock
@@ -19,6 +20,7 @@ from ulid import ULID
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger
 from app.media.store import (
+    STAGE_FAILURE_CLASSES,
     MediaCapabilityId,
     MediaTaskRecord,
     cache_task_record,
@@ -45,6 +47,21 @@ _PROVIDER_BACKENDS: dict[str, tuple[str, str]] = {
 _PROGRESS_LOCK = Lock()
 _PROGRESS_STATE = {"blocked_until": 0.0}
 _EXECUTION_ATTEMPT: ContextVar[tuple[str, str] | None] = ContextVar("media_execution_attempt", default=None)
+_EXECUTION_STAGE: ContextVar[str | None] = ContextVar("media_execution_stage", default=None)
+_FAILURE_DETAIL_RE = re.compile(r"(?i)(bearer\s+|api[-_ ]?key\s*[=:]\s*|token\s*[=:]\s*)[^\s,;]+")
+
+
+def safe_failure_detail(exc: BaseException | str | None, *, limit: int = 240) -> str | None:
+    """Return a bounded diagnostic that does not expose credentials or tracebacks."""
+    if exc is None:
+        return None
+    if isinstance(exc, BaseException):
+        text = f"{type(exc).__name__}: {exc}"
+    else:
+        text = str(exc)
+    text = _FAILURE_DETAIL_RE.sub(r"\1[redacted]", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:limit] if text else None
 
 
 def reset_progress_circuit() -> None:
@@ -256,6 +273,8 @@ async def report_progress(
         payload.update(event_id=safe["event_id"], occurred_at=safe["at"])
         if safe.get("failure_class"):
             payload["failure_class"] = safe["failure_class"]
+        if safe.get("failure_detail"):
+            payload["failure_detail"] = safe["failure_detail"]
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
             response = await client.post(
@@ -290,12 +309,35 @@ async def execution_stage(
     stage: str,
     status: str = "completed",
     detail: str | None = None,
+    failure_class: str | None = None,
 ) -> None:
     event = new_stage_event(stage, status, detail)
     if event is None:
         return
+    if status == "started":
+        _EXECUTION_STAGE.set(stage)
+    elif status == "failed" or status == "completed":
+        _EXECUTION_STAGE.set(None)
+    if status == "failed":
+        event["failure_class"] = failure_class or STAGE_FAILURE_CLASSES.get(stage) or "task_failed"
+        event["failure_detail"] = safe_failure_detail(detail)
     if await asyncio.to_thread(record_stage, request_id, stage, status, detail, event=event):
         await report_progress(request_id, stage=stage, status=status, detail=detail, event=event)
+
+
+async def execution_failed(request_id: str, exc: BaseException, *, failure_class: str | None = None) -> None:
+    """Persist an unexpected worker exception and notify the Bot with its cause."""
+    stage = _EXECUTION_STAGE.get() or "worker"
+    detail = safe_failure_detail(exc)
+    event = new_stage_event(stage, "failed", None)
+    if event is not None:
+        event.update(
+            failure_class=failure_class or STAGE_FAILURE_CLASSES.get(stage) or "task_failed",
+            failure_detail=detail,
+        )
+        await asyncio.to_thread(record_stage, request_id, stage, "failed", None, event=event)
+        await report_progress(request_id, stage=stage, status="failed", event=event)
+    execution_finished(request_id, succeeded=False)
 
 
 async def emit_execution_progress(
@@ -386,7 +428,7 @@ def callback_execution_summary(request_id: str, *, succeeded: bool) -> dict[str,
     ):
         if value is not None:
             summary[key] = str(value)
-    if not succeeded and record.failure_class in {
+    allowed_failures = {
         "timeout",
         "connect_error",
         "provider_unavailable",
@@ -400,8 +442,14 @@ def callback_execution_summary(request_id: str, *, succeeded: bool) -> dict[str,
         "separation_failed",
         "synthesis_failed",
         "worker_lost",
-    }:
+        *STAGE_FAILURE_CLASSES.values(),
+    }
+    if not succeeded and record.failure_class in allowed_failures:
         summary["failure_class"] = record.failure_class
+    if not succeeded and record.stages:
+        detail = record.stages[-1].get("failure_detail")
+        if isinstance(detail, str) and detail:
+            summary["failure_detail"] = detail
     return summary
 
 

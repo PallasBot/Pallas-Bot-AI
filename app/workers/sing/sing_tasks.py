@@ -8,7 +8,7 @@ from app.core.celery import celery_app
 from app.core.config import settings
 from app.core.logger import log_id_suffix, logger, task_log
 from app.media.assets import asset_use
-from app.media.execution import execution_stage, execution_started
+from app.media.execution import execution_failed, execution_stage, execution_started
 from app.media.services.callback import callback
 from app.media.services.ncm_loader import download
 from app.media.sing.inference import inference
@@ -95,7 +95,20 @@ def run_celery_async(coro):
 @celery_app.task(name="sing")
 def sing_task(request_id: str, speaker: str, song_id: int, sing_length: int, chunk_index: int, key: int):
     with asset_use(["sing_pallas", "sing_pretrain"]):
-        return run_celery_async(_sing_task_async(request_id, speaker, song_id, sing_length, chunk_index, key))
+        return run_celery_async(
+            _sing_task_with_failure_report(request_id, speaker, song_id, sing_length, chunk_index, key)
+        )
+
+
+async def _sing_task_with_failure_report(
+    request_id: str, speaker: str, song_id: int, sing_length: int, chunk_index: int, key: int
+):
+    try:
+        return await _sing_task_async(request_id, speaker, song_id, sing_length, chunk_index, key)
+    except Exception as exc:
+        await execution_failed(request_id, exc)
+        await callback(request_id, status="failed")
+        raise
 
 
 async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_length: int, chunk_index: int, key: int):
@@ -192,7 +205,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
     origin = await download(song_id)
     if not origin:
         logger.error("sing task download failed{} song_id={}", log_id_suffix(request_id), song_id)
-        await execution_stage(request_id, "download", "failed")
+        await execution_stage(request_id, "download", "failed", "source_not_found")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "download", "completed")
@@ -220,7 +233,8 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
             chunk_index,
             0 if not slices_list else len(slices_list),
         )
-        await execution_stage(request_id, "slice", "failed")
+        slice_reason = "no_slices" if not slices_list else "chunk_out_of_range"
+        await execution_stage(request_id, "slice", "failed", slice_reason)
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "slice", "completed")
@@ -246,7 +260,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
             chunk_index,
             key,
         )
-        await execution_stage(request_id, "separate", "failed")
+        await execution_stage(request_id, "separate", "failed", "separation_returned_no_output")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "separate", "completed")
@@ -278,7 +292,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
             speaker,
             key,
         )
-        await execution_stage(request_id, "svc", "failed")
+        await execution_stage(request_id, "svc", "failed", "svc_returned_no_output")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "svc", "completed")
@@ -295,7 +309,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
             song_id,
             chunk_index,
         )
-        await execution_stage(request_id, "mix", "failed")
+        await execution_stage(request_id, "mix", "failed", "mix_returned_no_output")
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "mix", "completed")

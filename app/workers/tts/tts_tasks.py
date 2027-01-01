@@ -69,7 +69,7 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
             log_id_clause(request_id, label="request_id"),
             type(exc).__name__,
         )
-        await execution_stage(request_id, "synthesize", "failed")
+        await execution_stage(request_id, "synthesize", "failed", f"{type(exc).__name__}: {exc}")
         await callback(request_id, status="failed")
         return
     if audio_data:
@@ -77,6 +77,6 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
         logger.info("tts task completed{} bytes={}", log_id_clause(request_id, label="request_id"), len(audio_data))
         await callback(request_id, audio=audio_data)
     else:
-        await execution_stage(request_id, "synthesize", "failed")
+        await execution_stage(request_id, "synthesize", "failed", "tts_returned_no_output")
         logger.warning("tts task produced no output{}", log_id_clause(request_id, label="request_id"))
         await callback(request_id, status="failed")

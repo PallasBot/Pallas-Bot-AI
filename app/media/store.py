@@ -448,10 +448,17 @@ MEDIA_STAGES = frozenset({
     "splice",
     "synthesize",
     "load_song",
+    "worker",
 })
 STAGE_FAILURE_CLASSES = {
     "download": "download_failed",
+    "slice": "slice_failed",
     "separate": "separation_failed",
+    "svc": "svc_failed",
+    "mix": "mix_failed",
+    "splice": "splice_failed",
+    "select_song": "song_selection_failed",
+    "load_song": "song_load_failed",
     "synthesize": "synthesis_failed",
 }
 
@@ -475,7 +482,17 @@ def normalize_stages(raw: Any) -> list[dict[str, Any]]:
             continue
         detail = item.get("detail")
         safe_detail = stage == "cache_hit" and isinstance(detail, str) and detail in {"full", "chunk", "mix"}
-        row = {"stage": stage, "status": status, "at": at, "detail": detail if safe_detail else None}
+        failure_detail = item.get("failure_detail")
+        if not isinstance(failure_detail, str) or status != "failed":
+            failure_detail = None
+        row = {
+            "stage": stage,
+            "status": status,
+            "at": at,
+            "detail": detail if safe_detail else None,
+        }
+        if failure_detail:
+            row["failure_detail"] = failure_detail[:240]
         event_id = item.get("event_id")
         if isinstance(event_id, str) and re.fullmatch(r"[A-Za-z0-9:_-]{1,96}", event_id):
             row["event_id"] = event_id

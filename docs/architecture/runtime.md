@@ -19,6 +19,14 @@ Bot 可从 `app/bootstrap.py` 探测 `PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL = 
 
 `purge-stale` 对整个 Redis 库中的 Celery 结果键和未确认记录生效，目标参数不隔离队列。包含 worker 的 `restart-clean` 也会执行清理。只应在确认没有在途任务的专用库上使用。连接依次取自环境变量 `PALLAS_REDIS_URL`、`REDIS_URL` 和 `.env` 中的 `REDIS_URL`。
 
+## Release 部署归档
+
+GitHub Release 同时上传 `pallas-bot-ai-vX.Y.Z.tar.gz`、`release-manifest.json` 和 `SHA256SUMS.txt`。归档只有一个顶层目录 `pallas-bot-ai-vX.Y.Z/`，包含该标签提交的源码、部署配置、静态资源清单和 Git 链接固定的全部递归子模块源码。构建时要求子模块已检出且提交匹配。归档排除 Git 内部元数据、本地配置、测试、缓存、运行数据和模型权重，拒绝符号链接及不适用于 Windows 的路径。
+
+归档根目录的只读 `.pallas-ai-release.json` 使用 `schema_version: 1`，记录完整 `tag`、40 位小写十六进制 `commit` 以及从归档根目录相对 POSIX 路径到固定提交的 `submodules` 映射。Bot 可在没有 Git 的环境获取并校验这份源码。安装所需的 Python 依赖和模型资源由部署流程另行准备。
+
+`SHA256SUMS.txt` 按文件名排序，每行依次为 64 位小写 SHA-256、两个空格、文件名和 LF。它覆盖归档及同一 Release 的 `release-manifest.json`，后者继续声明最低兼容的 Bot 提交。
+
 ## 探活与媒体任务查询
 
 容器使用 `GET /live` 探测 HTTP 存活，不访问任务库。`/health` 和 `/api/health` 保留详细字段，媒体运行状态与任务 runtime 接口在进程内共用 3 秒 Redis 统计缓存，`sampled_at` 为 Unix 秒。

@@ -51,10 +51,14 @@ jobs:
             [[ "$REBUILD_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             target=$(git rev-parse "refs/tags/$REBUILD_TAG^{commit}")
             GITHUB_REF_NAME="$REBUILD_TAG" GITHUB_REF="refs/tags/$REBUILD_TAG" GITHUB_SHA="$target" python3 tools/release_tag.py
+            # Keep the workflow's builder available for tags that predate it.
+            cp tools/build_release_archive.py "$RUNNER_TEMP/build_release_archive.py"
             git checkout --detach "$target"
           else
             python3 tools/release_tag.py
           fi
+          git submodule sync --recursive
+          git submodule update --init --recursive --checkout
           echo "commit=$target" >> "$GITHUB_OUTPUT"
 
       - name: Verify minimum Bot commit
@@ -84,13 +88,30 @@ jobs:
             echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Build deployment archive
+        env:
+          VERSION: ${{ steps.get_version.outputs.version }}
+          COMMIT: ${{ steps.get_version.outputs.commit }}
+          REBUILD_TAG: ${{ inputs.rebuild_tag }}
+        run: |
+          set -euo pipefail
+          builder=tools/build_release_archive.py
+          if [[ -n "$REBUILD_TAG" ]]; then
+            builder="$RUNNER_TEMP/build_release_archive.py"
+          fi
+          python3 "$builder" --version "${VERSION}" --commit "${COMMIT}" --output-dir dist
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.get_version.outputs.version }}
           target_commitish: ${{ steps.get_version.outputs.commit }}
           name: Pallas-Bot AI ${{ steps.get_version.outputs.version }}
-          files: release-manifest.json
+          fail_on_unmatched_files: true
+          files: |
+            release-manifest.json
+            dist/pallas-bot-ai-${{ steps.get_version.outputs.version }}.tar.gz
+            dist/SHA256SUMS.txt
           prerelease: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prerelease }}
           body: |
             > [!IMPORTANT]

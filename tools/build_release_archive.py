@@ -33,6 +33,7 @@ WEIGHT_SUFFIXES = {
     ".ckpt",
     ".gguf",
     ".h5",
+    ".model",
     ".onnx",
     ".pdparams",
     ".pkl",
@@ -41,6 +42,7 @@ WEIGHT_SUFFIXES = {
     ".safetensors",
     ".tflite",
 }
+ALLOWED_DOTENV_TEMPLATES = {".env.example", ".env.sample", ".env.template"}
 STATIC_RESOURCES = {"resource/media-assets-manifest.json", "resource/sing/registry.yaml"}
 WINDOWS_RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", re.IGNORECASE)
 WINDOWS_INVALID = re.compile(r'[<>:"\\|?*\x00-\x1f]')
@@ -72,8 +74,10 @@ def path_parts(name: str) -> list[str]:
 
 def excluded(name: str) -> bool:
     lower = name.lower()
+    parts = lower.split("/")
     return (
-        bool(EXCLUDED_COMPONENTS.intersection(lower.split("/")))
+        bool(EXCLUDED_COMPONENTS.intersection(parts))
+        or any(part.startswith(".env.") and part not in ALLOWED_DOTENV_TEMPLATES for part in parts)
         or PurePosixPath(lower).suffix in WEIGHT_SUFFIXES | {".pyc", ".pyo"}
         or (lower.startswith("resource/") and name not in STATIC_RESOURCES)
     )

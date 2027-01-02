@@ -37,7 +37,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          submodules: recursive
 
       - name: Verify signed tag, main and dev CI
         id: get_version
@@ -55,11 +54,11 @@ jobs:
             # Keep the workflow's builder available for tags that predate it.
             cp tools/build_release_archive.py "$RUNNER_TEMP/build_release_archive.py"
             git checkout --detach "$target"
-            git submodule sync --recursive
-            git submodule update --init --recursive --checkout
           else
             python3 tools/release_tag.py
           fi
+          git submodule sync --recursive
+          git submodule update --init --recursive --checkout
           echo "commit=$target" >> "$GITHUB_OUTPUT"
 
       - name: Verify minimum Bot commit

@@ -7,7 +7,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
-import yaml
+
+import app.version as app_version
 
 REPO = Path(__file__).resolve().parents[1]
 BUILDER = REPO / "tools/build_release_archive.py"
@@ -44,6 +45,9 @@ def checkout(tmp_path: Path) -> tuple[Path, str, str]:
         ".github/workflows/ci.yml": b"private",
         "tests/test_old.py": b"test",
         ".env": b"local configuration",
+        ".env.local": b"local secret",
+        ".env.dev": b"dev secret",
+        "app/weights.model": b"tracked model",
         "app/__pycache__/main.pyc": b"bytecode",
         "app/main.pyc": b"bytecode",
         ".venv/bin/python": b"runtime",
@@ -195,13 +199,14 @@ def test_rejects_modified_compatibility_manifest(checkout: tuple[Path, str, str]
 
 
 def test_release_workflow_uploads_archive_and_checksums() -> None:
+    yaml = pytest.importorskip("yaml")
     workflow = yaml.safe_load((REPO / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["create-release"]["steps"]
     checkout_step = next(step for step in steps if step.get("uses") == "actions/checkout@v4")
-    assert checkout_step["with"] == {"fetch-depth": 0, "submodules": "recursive"}
+    assert checkout_step["with"] == {"fetch-depth": 0}
     tag_step = next(step for step in steps if step.get("id") == "get_version")
-    checkout_target, update_submodule = 'git checkout --detach "$target"', "git submodule update --init --recursive"
-    assert tag_step["run"].index(checkout_target) < tag_step["run"].index(update_submodule)
+    verify_tag, update_submodule = "tools/release_tag.py", "git submodule update --init --recursive"
+    assert tag_step["run"].index(verify_tag) < tag_step["run"].index(update_submodule)
     release_step = next(step for step in steps if step.get("uses") == "softprops/action-gh-release@v2")
     build_step = next(step for step in steps if "--output-dir dist" in step.get("run", ""))
     assert "build_release_archive.py" in build_step["run"]
@@ -212,3 +217,12 @@ def test_release_workflow_uploads_archive_and_checksums() -> None:
         "dist/pallas-bot-ai-${{ steps.get_version.outputs.version }}.tar.gz",
         "dist/SHA256SUMS.txt",
     ]
+
+
+def test_archive_release_version_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    receipt = tmp_path / ".pallas-ai-release.json"
+    receipt.write_text(json.dumps({"schema_version": 1, "tag": "v4.2.0", "commit": "a" * 40}), encoding="utf-8")
+    monkeypatch.delenv("PALLAS_AI_VERSION", raising=False)
+    monkeypatch.setattr(app_version, "_RELEASE_RECEIPT", receipt)
+    monkeypatch.setattr(app_version, "version", lambda _name: "0.0.0.dev0")
+    assert app_version.package_version() == "4.2.0"

@@ -114,9 +114,12 @@ def start_one(name: str, pidfile: Path) -> bool:
                 deadline = min(deadline, time.monotonic() + 1)
             if has_summary(log, offset) or time.monotonic() >= deadline:
                 break
-    if child.poll() is None and (proc := service_process(name, pidfile)):
+    still_running = child.poll() is None
+    if still_running and (proc := service_process(name, pidfile)):
         print(f"[{name}] 已启动 (PID {proc.pid})")
         return True
+    if still_running and isinstance(getattr(child, "pid", None), int):
+        send_stop(child.pid, force=False)
     print(f"[{name}] 启动失败，见 {log.name}")
     return False
 

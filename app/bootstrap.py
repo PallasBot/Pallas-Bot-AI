@@ -26,13 +26,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def run_quiet(args: list[str]) -> bool:
-    return (
-        subprocess.run(
-            args, cwd=ROOT, env=child_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
-        ).returncode
-        == 0
-    )
+def run_quiet(args: list[str], *, timeout: float | None = None) -> bool:
+    limit = float(os.getenv("PALLAS_BOOTSTRAP_CMD_TIMEOUT_SEC", "900")) if timeout is None else timeout
+    try:
+        return (
+            subprocess.run(
+                args,
+                cwd=ROOT,
+                env=child_env(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=limit,
+            ).returncode
+            == 0
+        )
+    except subprocess.TimeoutExpired:
+        return False
+
+
+def configured_port() -> str:
+    if env_port := os.getenv("UVICORN_PORT", "").strip():
+        return env_port
+    env_file = ROOT / ".env"
+    if env_file.is_file():
+        try:
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                raw = line.strip()
+                if raw.startswith("UVICORN_PORT="):
+                    value = raw.split("=", 1)[1].strip().strip("\"'")
+                    if value:
+                        return value
+        except OSError:
+            pass
+    return "9099"
 
 
 def install(managed: bool) -> bool:
@@ -76,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if args.check_only and not PROJECT_PYTHON.is_file():
             print("未安装 AI 虚拟环境，无法使用 Redis 客户端")
-            health_check(os.getenv("UVICORN_PORT", "9099"))
+            health_check(configured_port())
             return 0
         return subprocess.run(
             [str(PROJECT_PYTHON), "-m", "app.bootstrap_runtime", *argv], cwd=ROOT, env=child_env(), check=False

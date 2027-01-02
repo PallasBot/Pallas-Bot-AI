@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -146,17 +147,36 @@ def test_request_task_reports_subreason_when_download_fails(monkeypatch: pytest.
     assert callbacks == [{"request_id": "req-ncm-none", "status": "failed"}]
 
 
-def test_slice_audio_exact_multiple_and_autodetect_container(tmp_path: Path) -> None:
-    # 将 WAV 音频存为 .mp3 扩展名，验证不硬编码输入 format="mp3" 且 1200ms / 600ms 精确切 2 片
-    source = tmp_path / "source.mp3"
+def test_slice_audio_exact_multiple_and_autodetect_container(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # 1) 纯 WAV 路径无须外部 ffmpeg/ffprobe，验证 1200ms / 600ms 精确切 2 片且不硬编码输入 format
+    source = tmp_path / "source.wav"
     AudioSegment.silent(duration=1200).export(source, format="wav")
     out_dir = tmp_path / "slices"
 
+    from_file_calls: list[tuple[tuple, dict]] = []
+    real_from_file = slicer.AudioSegment.from_file
+
+    def spy_from_file(*args, **kwargs):
+        from_file_calls.append((args, kwargs))
+        return real_from_file(*args, **kwargs)
+
+    monkeypatch.setattr(slicer.AudioSegment, "from_file", spy_from_file)
     results = slicer.slice_audio(source, out_dir, "song1", audio_format="wav", size_ms=600)
 
     assert len(results) == 2
     assert all(p.is_file() and p.stat().st_size > 0 for p in results)
     assert list(out_dir.glob("*.tmp.*")) == []
+    assert from_file_calls == [((source,), {})]
+
+    # 2) 环境具备 ffmpeg/ffprobe 时，额外验证 WAV 内容存成 .mp3 扩展名也能自动探测容器格式
+    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+        mismatched = tmp_path / "mismatched.mp3"
+        AudioSegment.silent(duration=1200).export(mismatched, format="wav")
+        mismatched_results = slicer.slice_audio(
+            mismatched, tmp_path / "slices_mp3", "song2", audio_format="wav", size_ms=600
+        )
+        assert len(mismatched_results) == 2
+        assert all(p.is_file() and p.stat().st_size > 0 for p in mismatched_results)
 
 
 def test_slice_audio_empty_returns_empty_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

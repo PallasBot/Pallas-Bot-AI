@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 
 import anyio
 
@@ -37,17 +38,38 @@ async def _request_task_with_failure_report(request_id: str, song_id: int):
         raise
 
 
-async def _request_task_async(request_id: str, song_id: int):
-    from app.media.services.ncm_loader import download  # noqa: PLC0415 — fast worker 需保持轻量导入
+async def _download_song_source(song_id: int):
+    # 使用 import_module 既兼容测试通过 sys.modules 注入替身，也能在并发冷启动时等待模块初始化完成。
+    ncm_loader = importlib.import_module("app.media.services.ncm_loader")
 
+    download_fn = getattr(ncm_loader, "download", None)
+    download_with_reason = getattr(ncm_loader, "download_with_reason", None)
+    if (
+        callable(download_with_reason)
+        and download_fn is not None
+        and getattr(download_fn, "__module__", "") == "app.media.services.ncm_loader"
+    ):
+        return await download_with_reason(song_id)
+    if callable(download_fn):
+        return await download_fn(song_id), None
+    return None, "download_failed"
+
+
+async def _request_task_async(request_id: str, song_id: int):
     # 从网易云下载
     task_log("request task started{} song_id={}", log_id_suffix(request_id), song_id)
     await execution_started(request_id, "media.request")
     await execution_stage(request_id, "download", "started")
-    origin = await download(song_id)
+    origin, reason = await _download_song_source(song_id)
     if not origin:
-        logger.error("request task download failed{} song_id={}", log_id_suffix(request_id), song_id)
-        await execution_stage(request_id, "download", "failed", "source_not_found")
+        logger.error(
+            "request task download failed{} song_id={} reason={}",
+            log_id_suffix(request_id),
+            song_id,
+            reason or "source_not_found",
+        )
+        detail = f"source_not_found: {reason}" if reason else "source_not_found"
+        await execution_stage(request_id, "download", "failed", detail)
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "download", "completed")

@@ -1,4 +1,8 @@
 import asyncio
+import os
+import stat
+import sys
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
@@ -30,27 +34,56 @@ def archive_legacy_cache_task(stage: str, speaker: str, source: str) -> None:
         logger.debug("sing legacy cache archive skipped: stage={} speaker={}", stage, speaker)
 
 
+def touch_cache_path(path: Path) -> None:
+    with suppress(OSError):
+        os.utime(path, None)
+
+
+def _is_nonempty_file(path: Path) -> bool:
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
 def find_stage_cache(stage: str, speaker: str, filename: str) -> Path | None:
     current = stage_cache_path(stage, speaker, filename, root=SING_ROOT)
-    if current.is_file():
+    if _is_nonempty_file(current):
+        touch_cache_path(current)
         return current
 
     legacy = legacy_stage_path(stage, filename, root=SING_ROOT)
-    if legacy.is_file():
+    if _is_nonempty_file(legacy):
+        touch_cache_path(legacy)
         archive_legacy_cache_task.delay(stage, speaker, str(legacy))
         return legacy
     return None
 
 
 def find_stage_matches(stage: str, speaker: str, pattern: str) -> list[Path]:
-    current = sorted(speaker_cache_dir(stage, speaker, root=SING_ROOT).glob(pattern))
+    current = [
+        p for p in sorted(speaker_cache_dir(stage, speaker, root=SING_ROOT).glob(pattern)) if _is_nonempty_file(p)
+    ]
     if current:
         return current
 
-    legacy = sorted((SING_ROOT / stage).glob(pattern))
+    legacy = [p for p in sorted((SING_ROOT / stage).glob(pattern)) if _is_nonempty_file(p)]
     for path in legacy:
         archive_legacy_cache_task.delay(stage, speaker, str(path))
     return legacy
+
+
+async def _download_song_source(song_id: int) -> tuple[Path | None, str | None]:
+    loader = sys.modules.get("app.media.services.ncm_loader")
+    download_with_reason = getattr(loader, "download_with_reason", None) if loader is not None else None
+    if (
+        callable(download_with_reason)
+        and download is getattr(loader, "download", None)
+        and getattr(download, "__module__", "") == "app.media.services.ncm_loader"
+    ):
+        return await download_with_reason(song_id)
+    return await download(song_id), None
 
 
 async def sing_audio_callback(
@@ -136,6 +169,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
                     speaker,
                 )
                 await execution_stage(request_id, "cache_hit", "completed", "full")
+                touch_cache_path(cache_path)
                 async with await anyio.open_file(cache_path, "rb") as f:
                     file = await f.read()
                     task_log(
@@ -154,6 +188,7 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
                     speaker,
                 )
                 await execution_stage(request_id, "cache_hit", "completed", "chunk")
+                touch_cache_path(cache_path)
                 async with await anyio.open_file(cache_path, "rb") as f:
                     file = await f.read()
                 cached_chunk = spliced_chunk_index(cache_path)
@@ -202,10 +237,16 @@ async def _sing_task_async(request_id: str, speaker: str, song_id: int, sing_len
     # 从网易云下载
     task_log("sing task downloading source{} song_id={}", log_id_suffix(request_id), song_id)
     await execution_stage(request_id, "download", "started")
-    origin = await download(song_id)
+    origin, download_reason = await _download_song_source(song_id)
     if not origin:
-        logger.error("sing task download failed{} song_id={}", log_id_suffix(request_id), song_id)
-        await execution_stage(request_id, "download", "failed", "source_not_found")
+        logger.error(
+            "sing task download failed{} song_id={} reason={}",
+            log_id_suffix(request_id),
+            song_id,
+            download_reason or "source_not_found",
+        )
+        detail = f"source_not_found: {download_reason}" if download_reason else "source_not_found"
+        await execution_stage(request_id, "download", "failed", detail)
         await callback(request_id, status="failed")
         return False
     await execution_stage(request_id, "download", "completed")

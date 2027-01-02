@@ -19,6 +19,8 @@ dependencies = [
     "ninja>=1.13.0",
     # media_tasks / images 任务 ID；LLM-only 安装也需要，勿仅放在 sing 组
     "python-ulid>=3.0.0",
+    "psutil>=6",
+    "python-dotenv>=1",
 ]
 
 [project.scripts]

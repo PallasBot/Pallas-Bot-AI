@@ -72,22 +72,29 @@ def test_sing_cache_defaults_follow_settings_and_disk_wins(tmp_path: Path, monke
     (tmp_path / "data").mkdir()
     monkeypatch.setattr("app.media.models.settings.song_cache_days", 45)
     monkeypatch.setattr("app.media.models.settings.song_cache_size", 250)
+    monkeypatch.setattr("app.media.models.settings.song_cache_max_gb", 20)
 
     defaults = get_sing_defaults(tmp_path)
     assert defaults["song_cache_days"] == 45
     assert defaults["song_cache_size"] == 250
+    assert defaults["song_cache_max_gb"] == 20
     assert list_sing_speakers(tmp_path)["song_cache_days"] == 45
+    assert list_sing_speakers(tmp_path)["song_cache_max_gb"] == 20
 
-    set_sing_defaults(song_cache_days=90, song_cache_size=12, root=tmp_path)
+    set_sing_defaults(song_cache_days=90, song_cache_size=12, song_cache_max_gb=50, root=tmp_path)
     monkeypatch.setattr("app.media.models.settings.song_cache_days", 60)
+    monkeypatch.setattr("app.media.models.settings.song_cache_max_gb", 10)
     saved = get_sing_defaults(tmp_path)
     assert saved["song_cache_days"] == 90
     assert saved["song_cache_size"] == 12
+    assert saved["song_cache_max_gb"] == 50
     assert load_media_models(tmp_path)["sing"]["song_cache_days"] == 90
+    assert load_media_models(tmp_path)["sing"]["song_cache_max_gb"] == 50
 
     set_sing_defaults(preferred_backend="", root=tmp_path)
     assert get_sing_defaults(tmp_path)["song_cache_days"] == 90
     assert get_sing_defaults(tmp_path)["song_cache_size"] == 12
+    assert get_sing_defaults(tmp_path)["song_cache_max_gb"] == 50
 
 
 @pytest.mark.parametrize(
@@ -97,6 +104,9 @@ def test_sing_cache_defaults_follow_settings_and_disk_wins(tmp_path: Path, monke
         ("song_cache_days", 3651),
         ("song_cache_size", -1),
         ("song_cache_size", 10001),
+        ("song_cache_max_gb", -1),
+        ("song_cache_max_gb", 10001),
+        ("song_cache_max_gb", True),
         ("song_cache_days", True),
     ],
 )

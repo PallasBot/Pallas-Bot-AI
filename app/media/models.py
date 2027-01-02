@@ -51,6 +51,9 @@ def media_models_path(root: Path | None = None) -> Path:
     return base / "data" / "media_models.json"
 
 
+_SONG_CACHE_FIELDS = ("song_cache_days", "song_cache_size", "song_cache_max_gb")
+
+
 def normalize_song_cache_value(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} 须为整数")
@@ -71,6 +74,7 @@ def _default_payload() -> dict[str, Any]:
     sing = dict(_DEFAULT_SING)
     sing["song_cache_days"] = settings_song_cache_value("song_cache_days", 30)
     sing["song_cache_size"] = settings_song_cache_value("song_cache_size", 100)
+    sing["song_cache_max_gb"] = settings_song_cache_value("song_cache_max_gb", 0)
     return {
         "sing": sing,
         "tts": dict(_DEFAULT_TTS),
@@ -157,7 +161,7 @@ def load_media_models(root: Path | None = None) -> dict[str, Any]:
     if isinstance(sing.get("preferred_backend"), str):
         payload["sing"]["preferred_backend"] = sing["preferred_backend"].strip()
     payload["sing"]["speaker_backends"] = _normalize_speaker_backends(sing.get("speaker_backends"))
-    for key in ("song_cache_days", "song_cache_size"):
+    for key in _SONG_CACHE_FIELDS:
         if key in sing:
             try:
                 payload["sing"][key] = normalize_song_cache_value(key, sing[key])
@@ -184,7 +188,7 @@ def save_media_models(payload: dict[str, Any], *, root: Path | None = None) -> d
     if isinstance(sing.get("preferred_backend"), str):
         merged["sing"]["preferred_backend"] = sing["preferred_backend"].strip()
     merged["sing"]["speaker_backends"] = _normalize_speaker_backends(sing.get("speaker_backends"))
-    for key in ("song_cache_days", "song_cache_size"):
+    for key in _SONG_CACHE_FIELDS:
         if key in sing:
             merged["sing"][key] = normalize_song_cache_value(key, sing[key])
     for key in _DEFAULT_TTS:
@@ -309,6 +313,7 @@ def list_sing_speakers(root: Path | None = None) -> dict[str, Any]:
         "speaker_backends": per,
         "song_cache_days": cfg["sing"]["song_cache_days"],
         "song_cache_size": cfg["sing"]["song_cache_size"],
+        "song_cache_max_gb": cfg["sing"]["song_cache_max_gb"],
         "sing_speakers_map": dict(settings.sing_speakers or {}),
         "writable": defaults_writable(base),
         "deploy_mode": detect_deploy_mode(base),
@@ -379,6 +384,7 @@ def get_sing_defaults(root: Path | None = None) -> dict[str, Any]:
         "speaker_backends": _normalize_speaker_backends(cfg["sing"].get("speaker_backends")),
         "song_cache_days": cfg["sing"]["song_cache_days"],
         "song_cache_size": cfg["sing"]["song_cache_size"],
+        "song_cache_max_gb": cfg["sing"]["song_cache_max_gb"],
         "writable": defaults_writable(base),
     }
 
@@ -390,6 +396,7 @@ def set_sing_defaults(
     speaker_backends: dict[str, str] | None = None,
     song_cache_days: int | None = None,
     song_cache_size: int | None = None,
+    song_cache_max_gb: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
     base = repo_root(root)
@@ -397,10 +404,18 @@ def set_sing_defaults(
         raise PermissionError("当前部署不可写入唱歌默认配置")
     if all(
         value is None
-        for value in (default_speaker, preferred_backend, speaker_backends, song_cache_days, song_cache_size)
+        for value in (
+            default_speaker,
+            preferred_backend,
+            speaker_backends,
+            song_cache_days,
+            song_cache_size,
+            song_cache_max_gb,
+        )
     ):
         raise ValueError(
-            "至少提供 default_speaker、preferred_backend、speaker_backends、song_cache_days 或 song_cache_size"
+            "至少提供 default_speaker、preferred_backend、speaker_backends、"
+            "song_cache_days、song_cache_size 或 song_cache_max_gb"
         )
 
     cfg = load_media_models(base)
@@ -408,6 +423,8 @@ def set_sing_defaults(
         cfg["sing"]["song_cache_days"] = normalize_song_cache_value("song_cache_days", song_cache_days)
     if song_cache_size is not None:
         cfg["sing"]["song_cache_size"] = normalize_song_cache_value("song_cache_size", song_cache_size)
+    if song_cache_max_gb is not None:
+        cfg["sing"]["song_cache_max_gb"] = normalize_song_cache_value("song_cache_max_gb", song_cache_max_gb)
 
     if default_speaker is not None:
         speaker = default_speaker.strip()

@@ -216,3 +216,115 @@ def test_sing_task_archives_legacy_splice_cache(monkeypatch: pytest.MonkeyPatch,
     assert asyncio.run(sing_tasks._sing_task_async("req", "amiya", 9, 30, 0, 0)) is True
     assert callbacks == [b"legacy"]
     assert scheduled == [("splices", "amiya", str(legacy))]
+
+
+def test_cleanup_evicts_by_quota_priority_skips_hidden_and_prunes_empty_dirs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup
+) -> None:
+    now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    recent = now.timestamp() - 60
+
+    def write_sized(rel: str, size: int, ts: float) -> Path:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        os.utime(path, (ts, ts))
+        return path
+
+    slice_file = write_sized("slices/10_chunk0.mp3", 100, recent)
+    demucs_file = write_sized("hdemucs_mmi/10_chunk0/vocals.mp3", 100, recent)
+    svc_file = write_sized("svc/pallas/10_chunk0_0key_pallas.wav", 100, recent)
+    splice_file = write_sized("splices/pallas/10_full_0key_pallas.mp3", 100, recent)
+    temp_file = write_sized("slices/.10_chunk0.abcd.tmp.mp3", 500, recent - 86400 * 90)
+
+    monkeypatch.setattr(
+        cache_cleanup,
+        "get_sing_defaults",
+        lambda: {"song_cache_days": 30, "song_cache_size": 0, "song_cache_max_gb": 0},
+    )
+
+    result = cache_cleanup.cleanup_cache(root=tmp_path, now=now, max_bytes_override=150)
+
+    # 4 个有效文件共 400B，配额 150B → 必须按 slices -> hdemucs_mmi -> svc 顺序淘汰，保留 splices
+    assert result.removed == [slice_file, demucs_file, svc_file]
+    assert splice_file.exists()
+    assert temp_file.exists()  # 隐藏临时文件绝不扫描或删除
+    assert result.freed_bytes == 300
+    assert not (tmp_path / "hdemucs_mmi/10_chunk0").exists()
+    assert not (tmp_path / "svc/pallas").exists()
+    assert (tmp_path / "hdemucs_mmi").is_dir()
+    assert (tmp_path / "slices").is_dir()
+
+
+def test_cleanup_uses_max_of_atime_and_mtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup) -> None:
+    now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    old = now.timestamp() - 60 * 86400
+    recent = now.timestamp() - 60
+    path = tmp_path / "ncm/42.mp3"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"audio")
+    os.utime(path, (old, recent))
+
+    monkeypatch.setattr(
+        cache_cleanup,
+        "get_sing_defaults",
+        lambda: {"song_cache_days": 30, "song_cache_size": 0, "song_cache_max_gb": 0},
+    )
+
+    result = cache_cleanup.cleanup_cache(root=tmp_path, now=now)
+    assert path.exists()
+    assert result.removed == []
+
+
+def test_cleanup_accounts_hardlinks_once_for_quota_and_freed_bytes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_cleanup
+) -> None:
+    now = datetime(2026, 8, 10, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
+    recent = now.timestamp() - 60
+
+    legacy = tmp_path / "mix/12_chunk0_0key_pallas.mp3"
+    archived = tmp_path / "mix/pallas/12_chunk0_0key_pallas.mp3"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"x" * 100)
+    os.link(legacy, archived)
+    os.utime(legacy, (recent, recent))
+
+    monkeypatch.setattr(
+        cache_cleanup,
+        "get_sing_defaults",
+        lambda: {"song_cache_days": 30, "song_cache_size": 0, "song_cache_max_gb": 0},
+    )
+
+    # 同一物理文件占 100B，配额 120B 不应因两条硬链接重复计成 200B 而触发淘汰
+    within_quota = cache_cleanup.cleanup_cache(root=tmp_path, now=now, max_bytes_override=120)
+    assert within_quota.removed == []
+    assert legacy.exists()
+    assert archived.exists()
+
+    # 配额 50B 时，必须删掉全部两个硬链接后才真正释放 100B
+    over_quota = cache_cleanup.cleanup_cache(root=tmp_path, now=now, max_bytes_override=50)
+    assert len(over_quota.removed) == 2
+    assert over_quota.freed_bytes == 100
+    assert not legacy.exists()
+    assert not archived.exists()
+
+    # 若外部还有未扫描到的硬链接（st_nlink=2），删掉扫描内过期路径：
+    # 1) 不应虚报物理释放字节（freed_bytes=0）；
+    # 2) 不应继续计入缓存配额而误删剩余 60B 新鲜缓存。
+    outside = tmp_path / "outside_ref.mp3"
+    inside = tmp_path / "ncm/99.mp3"
+    fresh = tmp_path / "ncm/100.mp3"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_bytes(b"y" * 200)
+    os.link(outside, inside)
+    fresh.write_bytes(b"z" * 60)
+    old = now.timestamp() - 60 * 86400
+    os.utime(inside, (old, old))
+    os.utime(fresh, (recent, recent))
+
+    external_result = cache_cleanup.cleanup_cache(root=tmp_path, now=now, max_bytes_override=100)
+    assert external_result.removed == [inside]
+    assert external_result.freed_bytes == 0
+    assert outside.exists()
+    assert fresh.exists()

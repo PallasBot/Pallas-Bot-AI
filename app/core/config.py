@@ -60,6 +60,12 @@ class Settings(BaseSettings):
     sing_cuda_device: int = 0
     song_cache_size: int = 100
     song_cache_days: int = 30
+    song_cache_max_gb: int = Field(
+        default=0,
+        ge=0,
+        le=10000,
+        validation_alias=AliasChoices("song_cache_max_gb", "SONG_CACHE_MAX_GB"),
+    )
     gpu_lock_wait_timeout: int = Field(
         default=60,
         ge=1,

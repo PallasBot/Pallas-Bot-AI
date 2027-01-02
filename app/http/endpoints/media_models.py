@@ -27,6 +27,7 @@ class SingDefaultsBody(BaseModel):
     )
     song_cache_days: StrictInt | None = Field(default=None, ge=1, le=3650)
     song_cache_size: StrictInt | None = Field(default=None, ge=0, le=10000)
+    song_cache_max_gb: StrictInt | None = Field(default=None, ge=0, le=10000)
 
 
 class TtsDefaultsBody(BaseModel):
@@ -69,6 +70,7 @@ async def sing_defaults_put(body: SingDefaultsBody) -> dict:
             speaker_backends=body.speaker_backends,
             song_cache_days=body.song_cache_days,
             song_cache_size=body.song_cache_size,
+            song_cache_max_gb=body.song_cache_max_gb,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

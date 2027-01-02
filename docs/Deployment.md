@@ -27,8 +27,8 @@
 
 ### 快速部署
 
-1. 复制本仓根目录 `docker-compose.yml` 到工作目录（也可整仓克隆）。
-2. （可选）准备 `pallas-bot-ai/.env`（自本仓 `.env.example`）与 Bot 侧配置。
+1. 复制本仓根目录 `docker-compose.yml` 到工作目录（提供独立的 AI 服务与 Redis 编排，镜像标签可通过 `PALLAS_AI_IMAGE_TAG` 覆盖，默认 `latest`；使用 `v4.1.18+` 或从当前源码构建的镜像时，容器内默认同时启动 API、`media` worker 与 `fast` worker；`v4.1.17` 及更早镜像仅内置 `media` worker）。
+2. 设置环境变量或准备 `.env`（至少配置 `PALLAS_AI_API_TOKEN`、`CALLBACK_HOST`、`CALLBACK_PORT`；如需指定镜像版本可设 `PALLAS_AI_IMAGE_TAG=v4.1.18` 或本地构建标签）。
 3. 启动：
 
 ```bash
@@ -43,6 +43,7 @@ docker compose up -d
 docker compose ps
 tail -f ./pallas-bot-ai/logs/uvicorn.log
 tail -f ./pallas-bot-ai/logs/celery-media.log
+tail -f ./pallas-bot-ai/logs/celery-fast.log
 ```
 
 与 Bot 全栈 compose 联用时，Bot 可将该日志目录只读挂到 `/ai-logs`，供 WebUI「AI 观测」跟读。

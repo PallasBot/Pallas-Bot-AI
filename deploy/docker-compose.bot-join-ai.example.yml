@@ -1,6 +1,6 @@
 # 示例：独立部署的 Bot 容器挂入 AI 的 pallas-ai 网络，用服务名互通。
 
-# 前置：已用本仓 docker-compose.llm.yml 拉起 pallasbot-ai（网络名 pallas-ai）。
+# 前置：已用本仓根目录 docker-compose.yml 拉起 pallasbot-ai（网络名 pallas-ai）。
 
 # 用法（在 Bot 部署目录，按实际 compose 文件名调整）:
 #   docker compose -f docker-compose.yml -f /path/to/Pallas-Bot-AI/deploy/docker-compose.bot-join-ai.example.yml up -d

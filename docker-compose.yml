@@ -1,10 +1,14 @@
+# Pallas-Bot AI 独立媒体服务栈（Redis + AI API/Media/Fast Worker）。
+# Bot 容器接入示例见 deploy/docker-compose.bot-join-ai.example.yml；
+# 完整 Bot 部署请参考 https://PallasBot.github.io/Pallas-Bot-Docs/maintainer/deploy/docker。
+
 services:
   redis:
     image: redis:7-alpine
     container_name: pallas-redis
     command: redis-server --appendonly yes
     networks:
-      - pallasbot
+      - pallas-ai
     volumes:
       - redis_data:/data
     restart: unless-stopped
@@ -16,26 +20,34 @@ services:
       start_period: 10s
 
   pallasbot-ai:
-    image: pallasbot/pallas-bot-ai:latest
+    # 内置 media + fast 双 worker 需 v4.1.18+ 或从当前源码构建的镜像；可通过 PALLAS_AI_IMAGE_TAG 指定版本
+    image: pallasbot/pallas-bot-ai:${PALLAS_AI_IMAGE_TAG:-latest}
     container_name: pallasbot-ai
     ports:
       - "9099:9099"
     environment:
       - REDIS_URL=redis://redis:6379/0
-      - CALLBACK_HOST=pallasbot
-      - CALLBACK_PORT=8088
-      - CELERY_TASK_PACKAGES=sing,tts,chat
+      - CALLBACK_HOST=${CALLBACK_HOST:-pallasbot}
+      - CALLBACK_PORT=${CALLBACK_PORT:-8088}
+      - PALLAS_AI_API_TOKEN=${PALLAS_AI_API_TOKEN:-}
+      - CELERY_TASK_PACKAGES=${CELERY_TASK_PACKAGES:-sing,tts}
+      - AI_MEDIA_WORKER_PACKAGES=${AI_MEDIA_WORKER_PACKAGES:-sing,tts}
+      - AI_START_FAST_WORKER=${AI_START_FAST_WORKER:-true}
+      - CELERY_FAST_WORKER_CONCURRENCY=${CELERY_FAST_WORKER_CONCURRENCY:-6}
+      - SONG_CACHE_MAX_GB=${SONG_CACHE_MAX_GB:-0}
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     networks:
-      - pallasbot
+      - pallas-ai
     volumes:
       - ./pallas-bot-ai/resource:/server/resource
+      - ./pallas-bot-ai/data:/server/data
       - ./pallas-bot-ai/logs:/server/logs
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    stop_grace_period: 30s
     runtime: nvidia
     deploy:
       resources:
@@ -50,69 +62,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 120s
-  
-  pallasbot:
-    container_name: pallasbot
-    image: pallasbot/pallas-bot
-    restart: always
-    ports:
-      - 8088:8088
-    environment:
-      TZ: Asia/Shanghai
-      ENVIRONMENT: prod
-      APP_MODULE: bot:app
-      MAX_WORKERS: 1
-      MONGO_HOST: mongodb
-      AI_SERVER_HOST: pallasbot-ai
-      SING_ENABLE: true
-      CHAT_ENABLE: true
-      TTS_ENABLE: true
-    networks:
-      - pallasbot
-    volumes:
-      - ./pallas-bot/resource/:/app/resource
-      - ./pallas-bot/.env:/app/.env
-      - ./pallas-bot-ai/logs:/ai-logs:ro
-    depends_on:
-      mongodb:
-        condition: service_healthy
-
-  mongodb:
-    container_name: mongodb
-    image: mongo:8.0.10-noble
-    restart: always
-    environment:
-      TZ: Asia/Shanghai
-      wiredTigerCacheSizeGB: 1.5
-    networks:
-      - pallasbot
-    volumes:
-      - ./mongo/data:/data/db
-      - ./mongo/logs:/var/log/mongodb
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 30s
-
-  napcat:
-    container_name: napcat
-    image: mlikiowa/napcat-docker:latest
-    restart: always
-    environment:
-      - NAPCAT_UID=${NAPCAT_UID:-1000}
-      - NAPCAT_GID=${NAPCAT_GID:-1000}
-    ports:
-        - 6099:6099
-    networks:
-      - pallasbot
-    volumes:
-      - ./NapCat/QQ:/app/.config/QQ
-      - ./NapCat/config:/app/napcat/config
 
 networks:
-  pallasbot:
+  pallas-ai:
+    name: pallas-ai
 
 volumes:
   redis_data:

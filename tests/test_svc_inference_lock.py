@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("pyncm_async")
 
-from app.media.sing.inference import _maybe_lock
+from app.media.sing import inference
 
 
 def test_svc_lock_unloads_llm_and_records_owner() -> None:
@@ -17,7 +17,7 @@ def test_svc_lock_unloads_llm_and_records_owner() -> None:
             yield
 
     owner = {"kind": "sing", "step": "svc", "song": "song.wav", "speaker": "pallas"}
-    with _maybe_lock(Locker(), owner=owner):
+    with inference._maybe_lock(Locker(), owner=owner):
         pass
 
     assert calls == [(True, owner)]

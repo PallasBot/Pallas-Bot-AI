@@ -111,46 +111,6 @@ class Settings(BaseSettings):
 
     chat_strategy: str = "cpu fp32"
 
-    image_enabled: bool = Field(
-        default=False,
-        validation_alias=AliasChoices("image_enabled", "IMAGE_ENABLED"),
-    )
-    image_base_url: str = Field(
-        default="",
-        validation_alias=AliasChoices("image_base_url", "IMAGE_BASE_URL"),
-    )
-    image_api_key: str = Field(
-        default="",
-        validation_alias=AliasChoices("image_api_key", "IMAGE_API_KEY"),
-    )
-    image_model: str = Field(
-        default="gpt-image-1",
-        validation_alias=AliasChoices("image_model", "IMAGE_MODEL"),
-    )
-    image_request_timeout: float = Field(
-        default=180.0,
-        validation_alias=AliasChoices("image_request_timeout", "IMAGE_REQUEST_TIMEOUT"),
-    )
-    image_open_circuit_failures: int = Field(
-        default=3,
-        ge=1,
-        le=20,
-        validation_alias=AliasChoices("image_open_circuit_failures", "IMAGE_OPEN_CIRCUIT_FAILURES"),
-    )
-    image_circuit_cooldown_sec: int = Field(
-        default=120,
-        ge=5,
-        le=3600,
-        validation_alias=AliasChoices("image_circuit_cooldown_sec", "IMAGE_CIRCUIT_COOLDOWN_SEC"),
-    )
-    image_omit_response_format: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("image_omit_response_format", "IMAGE_OMIT_RESPONSE_FORMAT"),
-    )
-    image_ref_download_timeout: float = Field(
-        default=60.0,
-        validation_alias=AliasChoices("image_ref_download_timeout", "IMAGE_REF_DOWNLOAD_TIMEOUT"),
-    )
     media_task_ttl_sec: int = Field(
         default=604_800,
         ge=300,
@@ -218,7 +178,7 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("uvicorn_reload", "UVICORN_RELOAD"),
     )
     uvicorn_reload_dirs: str = Field(
-        default="app/api,app/core,app/services,app/schemas",
+        default="app/http,app/core,app/media,app/schemas",
         validation_alias=AliasChoices("uvicorn_reload_dirs", "UVICORN_RELOAD_DIRS"),
     )
 

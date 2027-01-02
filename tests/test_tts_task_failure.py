@@ -12,6 +12,7 @@ def test_tts_task_callbacks_failed_without_audio_on_synthesis_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     callbacks: list[tuple[str, dict]] = []
+    errors: list[str] = []
 
     monkeypatch.setattr(tts_tasks.gpu_locker, "acquire", lambda **_kwargs: nullcontext())
     monkeypatch.setattr(
@@ -25,6 +26,11 @@ def test_tts_task_callbacks_failed_without_audio_on_synthesis_error(
         "tts_handle",
         lambda _req: (_ for _ in ()).throw(RuntimeError("Half != float")),
     )
+    monkeypatch.setattr(
+        tts_tasks.logger,
+        "error",
+        lambda msg, *args, **_kw: errors.append(msg.format(*args) if args else msg),
+    )
 
     async def capture_callback(request_id: str, **kwargs) -> None:
         callbacks.append((request_id, kwargs))
@@ -34,3 +40,4 @@ def test_tts_task_callbacks_failed_without_audio_on_synthesis_error(
     asyncio.run(tts_tasks._tts_task_async("request-id", "测试"))
 
     assert callbacks == [("request-id", {"status": "failed"})]
+    assert errors == ["tts task init or run failed request_id=request- error_type=RuntimeError"]

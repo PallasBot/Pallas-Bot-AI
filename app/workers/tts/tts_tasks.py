@@ -1,7 +1,7 @@
 import asyncio
 
 from app.core.celery import celery_app
-from app.core.logger import log_id_clause, logger
+from app.core.logger import log_id_suffix, logger
 from app.media.assets import asset_use
 from app.media.execution import execution_stage, execution_started
 from app.media.models import resolve_tts_request
@@ -48,7 +48,7 @@ def tts_task(request_id: str, text: str, media_type: str = "wav"):
 
 
 async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
-    logger.info("tts task started{} media_type={}", log_id_clause(request_id, label="request_id"), media_type)
+    logger.info("tts task started{} media_type={}", log_id_suffix(request_id, label="request_id"), media_type)
     await execution_started(request_id, "media.tts")
     await execution_stage(request_id, "synthesize", "started")
     try:
@@ -66,7 +66,7 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
     except Exception as exc:
         logger.error(
             "tts task init or run failed{} error_type={}",
-            log_id_clause(request_id, label="request_id"),
+            log_id_suffix(request_id, label="request_id"),
             type(exc).__name__,
         )
         await execution_stage(request_id, "synthesize", "failed", f"{type(exc).__name__}: {exc}")
@@ -74,9 +74,9 @@ async def _tts_task_async(request_id: str, text: str, media_type: str = "wav"):
         return
     if audio_data:
         await execution_stage(request_id, "synthesize", "completed")
-        logger.info("tts task completed{} bytes={}", log_id_clause(request_id, label="request_id"), len(audio_data))
+        logger.info("tts task completed{} bytes={}", log_id_suffix(request_id, label="request_id"), len(audio_data))
         await callback(request_id, audio=audio_data)
     else:
         await execution_stage(request_id, "synthesize", "failed", "tts_returned_no_output")
-        logger.warning("tts task produced no output{}", log_id_clause(request_id, label="request_id"))
+        logger.warning("tts task produced no output{}", log_id_suffix(request_id, label="request_id"))
         await callback(request_id, status="failed")

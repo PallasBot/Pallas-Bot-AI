@@ -1,15 +1,24 @@
 from __future__ import annotations
 
+import os
 import sys
 from itertools import starmap
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+# 在导入任何 app.* 模块前强制禁用落盘日志，避免外部环境变量导致测试写入仓库 logs/app.log。
+os.environ["LOG_FILE_ENABLED"] = "false"
+
 import pytest
 
 from app.core.config import settings
+from app.core.logger import configure_logger
 from app.media import execution, store
+
+if settings.log_file_enabled:
+    settings.log_file_enabled = False
+    configure_logger()
 
 
 @pytest.fixture(autouse=True)

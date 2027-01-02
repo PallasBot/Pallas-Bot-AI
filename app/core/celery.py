@@ -18,7 +18,8 @@ _TASK_PACKAGE_ALIASES = {
     "tts": "app.workers.tts",
 }
 
-_DEFAULT_TASK_PACKAGES = ["app.workers.sing", "app.workers.tts", "app.workers.chat"]
+_ALL_TASK_PACKAGES = ("app.workers.sing", "app.workers.tts", "app.workers.chat")
+_DEFAULT_TASK_PACKAGES = list(_ALL_TASK_PACKAGES)
 
 # GPU 写锁串行的重任务留在 media；随机播放/点歌不吃 GPU，走独立 fast 队列，
 # 避免被翻唱/TTS 长任务堵在队列里。
@@ -33,7 +34,9 @@ _TASK_QUEUE_ROUTES = {
 
 def resolve_celery_task_packages(raw: str | None = None) -> list[str]:
     text = str(raw if raw is not None else settings.celery_task_packages or "sing,tts,chat").strip().lower()
-    if not text or text in ("all", "*", "media"):
+    if text in ("all", "*"):
+        return list(_ALL_TASK_PACKAGES)
+    if not text or text == "media":
         return list(_DEFAULT_TASK_PACKAGES)
     packages: list[str] = []
     for part in text.replace(";", ",").split(","):

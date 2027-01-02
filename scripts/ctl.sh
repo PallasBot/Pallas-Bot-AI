@@ -142,7 +142,7 @@ start_one() {
     fi
     # 冷启动慢 / Git Bash PID 认不出：日志已出现启动摘要且 pidfile 已写出 → 视为成功
     if [[ -f "$pidfile" && -f "$logfile" ]]; then
-      if tail -n 80 "$logfile" 2>/dev/null | grep -q '启动摘要'; then
+      if tail -n 80 "$logfile" 2>/dev/null | grep -Eq 'startup summary:|启动摘要'; then
         echo "[$svc] 已启动 (PID $(read_pid "$pidfile"); 日志已确认)"
         return 0
       fi

@@ -7,6 +7,18 @@
 
 正式镜像构建时，工作流将已验证的签名标签传给 `PALLAS_AI_VERSION`，Python 包和 HTTP API 使用去掉 `v` 的版本。源码安装时从 Git 元数据生成包版本，缺失 Git 与版本元数据时回退到 `0.0.0.dev0`。
 
+## 本机安装与启停
+
+从 AI 仓根目录执行 `python -m app.bootstrap`。安装入口依赖 Python 和 uv，Git 源码安装还需 Git 初始化模型子模块。依赖同步后自动切换到项目虚拟环境。`--check-only` 只做检查，`--no-start` 跳过服务启动。非受管安装可用 `PALLAS_SKIP_REDIS=1` 禁止自动启动 Docker Redis，`PALLAS_GPU=1` 选择 GPU 依赖。
+
+Bot 可从 `app/bootstrap.py` 探测 `PALLAS_MANAGED_CONFIG_PREPARED_PROTOCOL = 1`，准备好 `.env` 后传入 `--managed-config-prepared --bot-host HOST --bot-port PORT`。此模式锁定依赖，不写配置、不启动 Redis。源码目录中存在 `.git` 时，两种安装模式都会递归初始化并更新子模块。缺少 Git 或更新失败时，受管安装终止，非受管安装会提示警告并继续。受管模式下，回调、Bearer、任务包或 Redis 配置不匹配、Redis 不可达、服务启动或健康检查失败时返回非零。
+
+启动后的本地 `/health` 检查会在约 3 秒内重试，`--check-only` 只探测一次。
+
+使用 AI 虚拟环境的 `python -m app.cli` 或 `pallas-ai` 执行 `start|stop|restart|restart-clean|status|purge-stale [all|api|media|fast]`。Bot 应保留默认的 `logs/{api,media,fast}.pid` 路径。服务按 api、media、fast 顺序启动，逆序停止。旧版 Bot 仍可调用两个 Shell 入口。
+
+`purge-stale` 对整个 Redis 库中的 Celery 结果键和未确认记录生效，目标参数不隔离队列。包含 worker 的 `restart-clean` 也会执行清理。只应在确认没有在途任务的专用库上使用。连接依次取自环境变量 `PALLAS_REDIS_URL`、`REDIS_URL` 和 `.env` 中的 `REDIS_URL`。
+
 ## 探活与媒体任务查询
 
 容器使用 `GET /live` 探测 HTTP 存活，不访问任务库。`/health` 和 `/api/health` 保留详细字段，媒体运行状态与任务 runtime 接口在进程内共用 3 秒 Redis 统计缓存，`sampled_at` 为 Unix 秒。
